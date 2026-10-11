@@ -30,6 +30,9 @@ try {
     }
     & $desktopPython scripts/benchmark-workflow.py recovery --limit 100 --repeats 1
     if ($LASTEXITCODE -ne 0) { throw 'Synthetic recovery matrix failed.' }
+    Write-Output 'Cooling down before the independent paired smoke (excluded from benchmark timings).'
+    Start-Sleep -Seconds 31
+    Start-Sleep -Seconds 30
     & $desktopPython scripts/local-smoke.py
     if ($LASTEXITCODE -ne 0) { throw 'Paired uploader/delivery smoke failed.' }
     & $desktopPython scripts/benchmark-workflow.py inventory
