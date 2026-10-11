@@ -121,6 +121,16 @@ def digest(path):
     return h.digest()
 
 
+def source_images(source, limit):
+    """Exported event folders contain originals and proofs; never mix the two."""
+    selected_root = source / 'originals' if (source / 'originals').is_dir() else source
+    available = sorted(p for p in selected_root.rglob('*') if p.is_file() and p.suffix.lower() in {'.jpg', '.jpeg'})
+    count = min(len(available), limit)
+    if not count:
+        raise ValueError('No JPEG inputs')
+    return [available[i * len(available) // count] for i in range(count)], len(available)
+
+
 def synthetic(root, slug, count):
     from PIL import Image, ImageDraw
     templates = root / '.templates'
@@ -154,11 +164,7 @@ def processing(args, directory):
     source = args.source.resolve()
     if PRIVATE.resolve().is_relative_to(source) or source.is_relative_to(PRIVATE.resolve()):
         raise ValueError('Source must be separate from private benchmark outputs')
-    available = sorted(p for p in source.rglob('*') if p.is_file() and p.suffix.lower() in {'.jpg', '.jpeg'})
-    count = min(len(available), args.limit)
-    paths = [available[i * len(available) // count] for i in range(count)]
-    if not paths:
-        raise ValueError('No JPEG inputs')
+    paths, available_count = source_images(source, args.limit)
     source_hashes = [digest(p) for p in paths]
     workers = args.workers or max(1, min(len(paths), max(2, (os.cpu_count() or 4) - 1)))
     headroom(sum(p.stat().st_size for p in paths) * 2)
@@ -189,6 +195,7 @@ def processing(args, directory):
         shutil.rmtree(output / 'proofs')
     assert source_hashes == [digest(p) for p in paths], 'Source images changed'
     report = {'mode': 'processing', 'count': len(paths), 'workers': workers, 'runs': runs,
+        'available_originals': available_count, 'input_kind': 'originals' if (source / 'originals').is_dir() else 'JPEG folder',
         'summary': summarize(runs), 'source_unchanged': True,
         'settings': {'proof_size': 1600, 'quality': 82, 'jpeg_mode': 'fast'},
         'storage_scenarios': {str(n): {

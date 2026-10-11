@@ -11,6 +11,19 @@ spec.loader.exec_module(benchmark)
 
 
 class BenchmarkSafetyTests(unittest.TestCase):
+    def test_exported_proofs_are_excluded_and_sample_is_distributed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for kind in ('proofs', 'originals'):
+                folder = root / kind / 'synthetic'
+                folder.mkdir(parents=True)
+                for i in range(10):
+                    (folder / f'{i:02d}.jpg').write_bytes(b'placeholder')
+            selected, available = benchmark.source_images(root, 3)
+            self.assertEqual(available, 10)
+            self.assertEqual([p.name for p in selected], ['00.jpg', '03.jpg', '06.jpg'])
+            self.assertTrue(all('originals' in p.parts for p in selected))
+
     def test_os_lock_rejects_second_experiment_and_releases(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(benchmark, 'PRIVATE', Path(directory)):
             with benchmark.experiment_lock():

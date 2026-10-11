@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$Source,
     [ValidateRange(1,5000)][int]$Limit = 1000,
+    [ValidateRange(1,5000)][int]$ProcessingLimit = 100,
     [ValidateRange(1,500)][int]$OcrLimit = 100
 )
 $ErrorActionPreference = 'Stop'
@@ -18,7 +19,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Initial inventory failed.' }
     foreach ($workers in @(1, 0)) {
         $benchArgs = @('scripts/benchmark-workflow.py', 'processing', '--source', $Source,
-            '--limit', $Limit, '--workers', $workers, '--repeats', 3)
+            '--limit', ([Math]::Min($Limit, $ProcessingLimit)), '--workers', $workers, '--repeats', 3)
         if ($workers -eq 0) { $benchArgs += @('--ocr', '--ocr-limit', $OcrLimit) }
         & $desktopPython @benchArgs
         if ($LASTEXITCODE -ne 0) { throw 'Processing benchmark failed.' }
