@@ -30,4 +30,11 @@ try {
         & npm --prefix frontend run $task
         if ($LASTEXITCODE -ne 0) { throw "Frontend $task failed." }
     }
+    if (Test-Path $devPython) {
+        & $devPython -m unittest discover -s scripts/tests -v
+        if ($LASTEXITCODE -ne 0) { throw 'Local benchmark safety tests failed.' }
+    } else {
+        & docker --context desktop-linux run --rm -v "${repoRoot}/scripts:/workspace/scripts:ro" race-photo-local-checks:worktree python -m unittest discover -s scripts/tests -v
+        if ($LASTEXITCODE -ne 0) { throw 'Local benchmark safety tests failed.' }
+    }
 } finally { Pop-Location }
