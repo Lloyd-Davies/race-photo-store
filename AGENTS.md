@@ -9,7 +9,7 @@ server code, container images and production Compose definition. The sibling
 - Project decisions and operator documentation live in Notion; read the current task.
 - Check `git status` before editing. Preserve existing uncommitted work and
   untracked files; do not reset, clean, stage everything or bundle unrelated work.
-- New branches use `codex/`. Use a separate worktree for a clean task when needed;
+- New branches use descriptive `feat/`, `fix/` or `chore/` names; never include agent names. Use a separate worktree for a clean task when needed;
   remember it does not contain the current uncommitted features.
 - Always follow the existing Conventional Commit style: `feat(scope): ...`,
   `fix(scope): ...`, `test(scope): ...` or `chore(scope): ...`. Commit focused changes.
