@@ -67,6 +67,7 @@ from app.schemas import (
     PhotoUploadResult,
     PhotoVerificationRequest,
     PhotoVerificationResult,
+    PhotoVerificationBatchRequest,
     EventCreatedOut,
     EventAssetMigrationOut,
     EventAssetMigrationsOut,
@@ -1443,6 +1444,14 @@ def verify_photo(event_id: int, payload: PhotoVerificationRequest,
         return PhotoVerificationResult(status='unavailable')
     matching = size == payload.expected_size and hmac.compare_digest(checksum, payload.expected_sha256.lower())
     return PhotoVerificationResult(status='matching' if matching else 'mismatched')
+
+
+@router.post('/events/{event_id}/photos/verify-batch', dependencies=[Depends(require_admin)])
+def verify_photo_batch(event_id: int, payload: PhotoVerificationBatchRequest,
+                       db: Session = Depends(get_db)) -> dict:
+    return {'photos': [dict(photo_id=item.photo_id, kind=item.kind,
+                            status=verify_photo(event_id, item, db).status)
+                       for item in payload.photos]}
 
 
 @router.get(

@@ -90,3 +90,14 @@ def test_r2_fingerprint_reads_body_not_etag():
     assert backend.fingerprint('originals/synthetic/a.jpg') == (
         19, hashlib.sha256(b'actual stored bytes').hexdigest())
     assert body.closed
+
+
+def test_bounded_batch_keeps_per_file_results(admin_client, test_event):
+    assert upload(admin_client, test_event).status_code == 200
+    endpoint = f'/api/admin/events/{test_event.id}/photos/verify-batch'
+    photos = [payload(), payload(b'altered!'), {**payload(), 'photo_id': 'synthetic-absent'}]
+    response = admin_client.post(endpoint, json={'photos': photos})
+    assert response.status_code == 200
+    assert [row['status'] for row in response.json()['photos']] == ['matching', 'mismatched', 'missing']
+    assert admin_client.post(endpoint, json={'photos': photos * 4}).status_code == 422
+    assert admin_client.post(endpoint, json={'photos': []}).status_code == 422

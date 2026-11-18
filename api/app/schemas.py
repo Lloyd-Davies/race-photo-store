@@ -238,6 +238,10 @@ class PhotoVerificationResult(BaseModel):
     status: Literal['matching', 'missing', 'mismatched', 'unavailable']
 
 
+class PhotoVerificationBatchRequest(BaseModel):
+    photos: list[PhotoVerificationRequest] = Field(min_length=1, max_length=10)
+
+
 class PhotoIdsOut(BaseModel):
     photo_ids: list[str]
 
