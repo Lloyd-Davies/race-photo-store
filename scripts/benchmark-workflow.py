@@ -581,7 +581,7 @@ def main():
             report = recovery(args, directory)
         else:
             report = {'mode': 'inventory', 'photo_bytes': {
-                kind: sizes(PHOTO_ROOT / kind) for kind in ('originals', 'proofs', 'cache')},
+                kind: sizes(PHOTO_ROOT / kind) for kind in ('originals', 'proofs', 'cache', 'zips')},
                 'benchmark_bytes': sizes(PRIVATE), 'disk_free_bytes': shutil.disk_usage(ROOT).free,
                 'database': database_inventory(),
                 'limitations': 'Local disk only; benchmark outputs and server copies are separate physical copies.'}
