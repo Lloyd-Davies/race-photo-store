@@ -283,6 +283,7 @@ class UploadSession:
         offset = len(self.calls)
         started = time.perf_counter()
         phases = {}
+        verification_passes = []
         import httpx
         request_rows = []
         actual_request = httpx.Client.request
@@ -313,7 +314,8 @@ class UploadSession:
             try:
                 return actual_verify(*values)
             finally:
-                phases['final_verification_wall_seconds'] = time.perf_counter() - before
+                verification_passes.append(time.perf_counter() - before)
+                phases['verification_pass_wall_seconds'] = list(verification_passes)
         with ExitStack() as stack:
             for name, value in {'get_store_url': BASE, 'get_admin_credential': TOKEN,
                     'get_event_slug': self.slug, 'get_output_root': str(self.root)}.items():
