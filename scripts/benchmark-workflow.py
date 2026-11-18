@@ -337,7 +337,10 @@ class UploadSession:
             'payload_bytes_accepted': sum(c['payload_bytes'] for c in calls if c['accepted']),
             'concurrent_request_seconds': {kind: sum(c['request_seconds'] for c in calls if c['kind'] == kind)
                 for kind in ('proof', 'original')},
-            'missing': verified[-1].missing_upload_count if verified else None}
+            'missing': verified[-1].missing_upload_count if verified else None,
+            'mismatched': (len(getattr(verified[-1], 'mismatched_proofs', [])) +
+                           len(getattr(verified[-1], 'mismatched_originals', []))) if verified else None,
+            'unavailable': len(getattr(verified[-1], 'unavailable', [])) if verified else None}
 
     def integrity(self):
         from preprocessor import store_api
@@ -392,11 +395,13 @@ def uploads(args, directory):
     app.processEvents()
     return {'mode': 'upload', 'count': args.limit, 'workers': args.workers or 4,
         'runs': runs, 'summary': summarize(runs),
-        'limitations': 'Loopback end-to-end request timing includes API ingest/DB; not WAN throughput. Payload bytes exclude HTTP framing. Verification checks presence; independent hashes check content.'}
+        'verification_mode': 'sha256' if hasattr(store_api, 'verify_photos') else 'presence',
+        'limitations': 'Loopback end-to-end request timing includes API ingest/DB; not WAN throughput. Payload bytes exclude HTTP framing. Independent file hashes supplement the installed uploader verification mode.'}
 
 
 def recovery(args, directory):
     import httpx
+    from preprocessor import store_api
     from PySide6.QtCore import QCoreApplication
     app = QCoreApplication.instance() or QCoreApplication([])
     rows = []
@@ -464,9 +469,11 @@ def recovery(args, directory):
             destination.write_bytes(b'')
             presence = session.run(operation='verify')
             damaged = session.integrity()
-            rows.append({'scenario': 'zero_byte_file', 'presence_verification': presence,
+            rows.append({'scenario': 'zero_byte_file', 'verification': presence,
                 'independent_integrity': damaged})
             assert damaged['mismatches'] == 1
+            if hasattr(store_api, 'verify_photos'):
+                assert not presence['success'] and presence['mismatched'] == 1
         finally:
             destination.write_bytes(original)
     finally:
