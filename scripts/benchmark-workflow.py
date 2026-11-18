@@ -279,6 +279,12 @@ class UploadSession:
         worker = DeployWorker(upload_bibs=False, max_workers=workers, operation=operation, **kwargs)
         finished, verified = [], []
         worker.finished.connect(lambda ok, msg: finished.append(ok))
+        def diagnostic(message):
+            if 'FAILED' in message:
+                with self.lock:
+                    with (self.root.parent / 'worker-errors.log').open('a', encoding='utf-8') as stream:
+                        stream.write(message + '\n')
+        worker.log.connect(diagnostic)
         worker.verification.connect(verified.append)
         offset = len(self.calls)
         started = time.perf_counter()
