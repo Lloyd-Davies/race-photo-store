@@ -36,6 +36,9 @@ jobs:
         working-directory: api
         run: python -m pytest tests -q
 
+      - name: Check local benchmark safety
+        run: python -m unittest discover -s scripts/tests -v
+
   worker-tests:
     name: Worker tests
     runs-on: ubuntu-latest

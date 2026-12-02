@@ -4,6 +4,7 @@ from collections import defaultdict
 import csv
 from datetime import datetime, timedelta, timezone
 import hmac
+import hashlib
 from io import StringIO
 import os
 import re
@@ -64,6 +65,9 @@ from app.schemas import (
     PhotoUploadStatusesOut,
     PhotoUploadStatusOut,
     PhotoUploadResult,
+    PhotoVerificationRequest,
+    PhotoVerificationResult,
+    PhotoVerificationBatchRequest,
     EventCreatedOut,
     EventAssetMigrationOut,
     EventAssetMigrationsOut,
@@ -1419,6 +1423,37 @@ def get_photo_ids(event_id: int, db: Session = Depends(get_db)) -> PhotoIdsOut:
     return PhotoIdsOut(photo_ids=ids)
 
 
+@router.post('/events/{event_id}/photos/verify', response_model=PhotoVerificationResult,
+             dependencies=[Depends(require_admin)])
+def verify_photo(event_id: int, payload: PhotoVerificationRequest,
+                 db: Session = Depends(get_db)) -> PhotoVerificationResult:
+    if not db.query(Event.id).filter(Event.id == event_id).first():
+        raise HTTPException(404, 'Event not found')
+    photo = db.query(Photo).filter(Photo.id == payload.photo_id, Photo.event_id == event_id).first()
+    if photo is None:
+        return PhotoVerificationResult(status='missing')
+    if payload.kind == 'original' and photo.state != PhotoState.READY:
+        return PhotoVerificationResult(status='missing')
+    key = photo.proof_path if payload.kind == 'proof' else photo.original_path
+    try:
+        backend = get_proof_storage_backend() if payload.kind == 'proof' else get_original_storage_backend()
+        size, checksum = backend.fingerprint(key)
+    except FileNotFoundError:
+        return PhotoVerificationResult(status='missing')
+    except Exception:
+        return PhotoVerificationResult(status='unavailable')
+    matching = size == payload.expected_size and hmac.compare_digest(checksum, payload.expected_sha256.lower())
+    return PhotoVerificationResult(status='matching' if matching else 'mismatched')
+
+
+@router.post('/events/{event_id}/photos/verify-batch', dependencies=[Depends(require_admin)])
+def verify_photo_batch(event_id: int, payload: PhotoVerificationBatchRequest,
+                       db: Session = Depends(get_db)) -> dict:
+    return {'photos': [dict(photo_id=item.photo_id, kind=item.kind,
+                            status=verify_photo(event_id, item, db).status)
+                       for item in payload.photos]}
+
+
 @router.get(
     "/events/{event_id}/photos/upload_status",
     response_model=PhotoUploadStatusesOut,
@@ -1917,6 +1952,8 @@ def upload_photo(
     photo_id: str = Form(...),
     kind: str = Form(...),
     file: UploadFile = File(...),
+    expected_size: int | None = Form(default=None, gt=0),
+    expected_sha256: str | None = Form(default=None, pattern=r'^[a-fA-F0-9]{64}$'),
     db: Session = Depends(get_db),
 ) -> PhotoUploadResult:
     """Upload a single image (original or proof) for an event.
@@ -1953,6 +1990,7 @@ def upload_photo(
     # This prevents a partial JPEG being left at the canonical path if the
     # client disconnects or the process crashes mid-upload.
     size_bytes = 0
+    checksum = hashlib.sha256()
     tmp = tempfile.NamedTemporaryFile(dir=dest_dir, suffix=".tmp", delete=False)
     try:
         with tmp:
@@ -1961,30 +1999,34 @@ def upload_photo(
                 if not chunk:
                     break
                 size_bytes += len(chunk)
+                checksum.update(chunk)
                 if size_bytes > settings.MAX_PHOTO_UPLOAD_BYTES:
                     raise HTTPException(
                         413,
                         f"Uploaded file exceeds max size ({settings.MAX_PHOTO_UPLOAD_BYTES} bytes)",
                     )
                 tmp.write(chunk)
+        if not size_bytes or (expected_size is not None and size_bytes != expected_size):
+            raise HTTPException(422, 'Upload size does not match expected nonempty file')
+        if expected_sha256 is not None and not hmac.compare_digest(checksum.hexdigest(), expected_sha256.lower()):
+            raise HTTPException(422, 'Upload checksum does not match expected file')
+        object_key = f"{kind}s/{event.slug}/{photo_id}.jpg"
+        try:
+            asset_storage = get_proof_storage_backend() if kind == 'proof' else get_original_storage_backend()
+            if not asset_storage.is_local:
+                asset_storage.upload_file(Path(tmp.name), object_key, content_type='image/jpeg')
+        except Exception:
+            # Retain a first upload for legacy recovery, but never replace an
+            # existing local copy when the remote write failed.
+            if not dest_path.exists():
+                Path(tmp.name).replace(dest_path)
+                os.chmod(dest_path, 0o644)
+            raise HTTPException(503, 'Photo storage unavailable; retry this upload') from None
         Path(tmp.name).replace(dest_path)
         os.chmod(dest_path, 0o644)
     except Exception:
         Path(tmp.name).unlink(missing_ok=True)
         raise
-
-    object_key = f"{kind}s/{event.slug}/{photo_id}.jpg"
-    asset_storage = (
-        get_proof_storage_backend() if kind == "proof" else get_original_storage_backend()
-    )
-    if not asset_storage.is_local:
-        try:
-            asset_storage.upload_file(dest_path, object_key, content_type="image/jpeg")
-        except Exception as exc:
-            raise HTTPException(
-                503,
-                f"Local upload retained; retry the {kind} upload after R2 recovers: {exc}",
-            )
 
     if kind == "proof":
         preview_width, preview_height = _extract_image_dimensions(dest_path)

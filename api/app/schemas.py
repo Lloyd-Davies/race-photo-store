@@ -1,6 +1,6 @@
 from datetime import datetime
 import re
-from typing import Optional
+from typing import Optional, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
@@ -225,6 +225,21 @@ class PhotoUploadResult(BaseModel):
     kind: str        # "original" | "proof"
     size_bytes: int
     created: bool    # True → new DB record, False → updated existing
+
+
+class PhotoVerificationRequest(BaseModel):
+    photo_id: str = Field(pattern=r'^[A-Za-z0-9_-]+$', max_length=255)
+    kind: Literal['original', 'proof']
+    expected_size: int = Field(gt=0)
+    expected_sha256: str = Field(pattern=r'^[a-fA-F0-9]{64}$')
+
+
+class PhotoVerificationResult(BaseModel):
+    status: Literal['matching', 'missing', 'mismatched', 'unavailable']
+
+
+class PhotoVerificationBatchRequest(BaseModel):
+    photos: list[PhotoVerificationRequest] = Field(min_length=1, max_length=10)
 
 
 class PhotoIdsOut(BaseModel):

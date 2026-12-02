@@ -1,9 +1,18 @@
 import shutil
+import hashlib
 from typing import Protocol
 from pathlib import Path
 from pathlib import PurePosixPath
 
 from .config import settings
+
+
+def fingerprint_stream(stream) -> tuple[int, str]:
+    size, digest = 0, hashlib.sha256()
+    while chunk := stream.read(262144):
+        size += len(chunk)
+        digest.update(chunk)
+    return size, digest.hexdigest()
 
 
 class InvalidStorageKey(ValueError):
@@ -19,6 +28,7 @@ class StorageBackend(Protocol):
 
     def local_path(self, key: str) -> Path: ...
     def exists(self, key: str) -> bool: ...
+    def fingerprint(self, key: str) -> tuple[int, str]: ...
     def download_to_file(self, key: str, destination: str | Path) -> None: ...
     def upload_file(
         self,
@@ -62,6 +72,10 @@ class LocalStorageBackend:
 
     def exists(self, key: str) -> bool:
         return self.local_path(key).exists()
+
+    def fingerprint(self, key: str) -> tuple[int, str]:
+        with self.local_path(key).open('rb') as stream:
+            return fingerprint_stream(stream)
 
     def download_to_file(self, key: str, destination: str | Path) -> None:
         shutil.copy2(self.local_path(key), destination)
@@ -165,6 +179,20 @@ class R2StorageBackend:
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         self.client.download_file(self.bucket, key, str(destination))
+
+    def fingerprint(self, key: str) -> tuple[int, str]:
+        try:
+            response = self.client.get_object(Bucket=self.bucket, Key=normalize_storage_key(key))
+        except Exception as exc:
+            code = getattr(exc, 'response', {}).get('Error', {}).get('Code')
+            if code in {'404', 'NoSuchKey', 'NotFound'}:
+                raise FileNotFoundError(key) from exc
+            raise
+        body = response['Body']
+        try:
+            return fingerprint_stream(body)
+        finally:
+            body.close()
 
     def upload_file(
         self,
