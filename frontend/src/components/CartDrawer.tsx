@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { X, ShoppingCart, Trash2 } from 'lucide-react'
 import { useCartStore } from '../store/cart'
@@ -18,6 +18,7 @@ export default function CartDrawer({ open, onClose }: CartDrawerProps) {
   const remove = useCartStore((s) => s.remove)
   const clear = useCartStore((s) => s.clear)
   const navigate = useNavigate()
+  const location = useLocation()
   const { data: events } = useQuery({ queryKey: ['events'], queryFn: fetchEvents })
   const event = events?.find((e) => e.id === eventId)
   const subtotal = event ? items.length * event.effective_photo_price_pence : 0
@@ -107,7 +108,7 @@ export default function CartDrawer({ open, onClose }: CartDrawerProps) {
             )}
             <Button
               className="w-full"
-              onClick={() => { onClose(); navigate('/cart') }}
+              onClick={() => { onClose(); navigate('/cart', { state: { fromGallery: location.pathname.startsWith('/events/') } }) }}
             >
               Checkout ({items.length} photo{items.length !== 1 ? 's' : ''})
             </Button>

@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useEffect, useRef, useState } from 'react'
 import { ShoppingBag, X } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
@@ -9,7 +9,8 @@ import { formatMoney } from '../utils/money'
 
 const MOBILE_BAR_EDGE_GAP = 12
 
-export default function SelectedActionBar() {
+export default function SelectedActionBar({ navigation }: { navigation?: React.ReactNode }) {
+  const location = useLocation()
   const barRef = useRef<HTMLDivElement | null>(null)
   const [barHeight, setBarHeight] = useState(72)
   const items = useCartStore((s) => s.items)
@@ -45,9 +46,9 @@ export default function SelectedActionBar() {
       resizeObserver?.disconnect()
       window.removeEventListener('resize', updateHeight)
     }
-  }, [event?.currency, items.length, subtotal])
+  }, [event?.currency, items.length, subtotal, !!navigation])
 
-  if (items.length === 0) return null
+  if (!navigation && items.length === 0) return null
 
   return (
     <div
@@ -60,7 +61,8 @@ export default function SelectedActionBar() {
         paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))',
       }}
     >
-      <div className="mx-auto flex max-w-lg items-center gap-3">
+      {navigation}
+      {items.length > 0 && <div className={`mx-auto flex max-w-lg items-center gap-2 ${navigation ? 'mt-2 border-t border-surface-700 pt-2' : ''}`}>
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded bg-surface-800 text-content">
             <ShoppingBag size={18} />
@@ -85,11 +87,12 @@ export default function SelectedActionBar() {
         </button>
         <Link
           to="/cart"
+          state={{ fromGallery: location.pathname.startsWith('/events/') }}
           className="shrink-0 rounded bg-sky-500 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-sky-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
         >
           Review
         </Link>
-      </div>
+      </div>}
     </div>
   )
 }

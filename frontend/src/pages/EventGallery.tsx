@@ -4,8 +4,6 @@ import { useQuery } from '@tanstack/react-query'
 import {
   ArrowLeft,
   CalendarDays,
-  ChevronLeft,
-  ChevronRight,
   Clock3,
   ImageOff,
   Lock,
@@ -16,8 +14,11 @@ import {
   Tag,
   X,
 } from 'lucide-react'
-import { fetchEvent, fetchPhotos, unlockEvent, PHOTO_PAGE_SIZE } from '../api/events'
+import { fetchEvent, fetchPhotos, unlockEvent } from '../api/events'
 import type { Photo } from '../api/events'
+import GalleryPagination from '../components/GalleryPagination'
+import SelectedActionBar from '../components/SelectedActionBar'
+import { gallerySearch, pageSizes, useGalleryNavigation, useGalleryPosition } from '../hooks/useGalleryNavigation'
 import Button from '../components/Button'
 import FocusViewer from '../components/FocusViewer'
 import type { FocusViewerDirection, FocusViewerItem } from '../components/FocusViewer'
@@ -90,12 +91,12 @@ function formatTimeInput(value: string) {
   return `${digits.slice(0, 2)}:${digits.slice(2)}`
 }
 
-function toViewerItems(photos: Photo[], page: number): FocusViewerItem[] {
+function toViewerItems(photos: Photo[], page: number, size: number): FocusViewerItem[] {
   return photos.map((photo, indexOnPage) => ({
     photo,
     page,
     indexOnPage,
-    position: (page - 1) * PHOTO_PAGE_SIZE + indexOnPage + 1,
+    position: (page - 1) * size + indexOnPage + 1,
   }))
 }
 
@@ -115,20 +116,30 @@ export default function EventGallery() {
   const navigate = useNavigate()
   const location = useLocation()
   const siteConfig = useSiteConfig()
-  const [page, setPage] = useState(1)
-  const [bibInput, setBibInput] = useState('')
-  const [startTimeInput, setStartTimeInput] = useState('')
-  const [endTimeInput, setEndTimeInput] = useState('')
-  const [bib, setBib] = useState<string | undefined>()
-  const [startTime, setStartTime] = useState<string | undefined>()
-  const [endTime, setEndTime] = useState<string | undefined>()
+  const nav = useGalleryNavigation()
+  const { page, size, bib, startTime, endTime } = nav
+  const [bibInput, setBibInput] = useState(bib ?? '')
+  const [startTimeInput, setStartTimeInput] = useState(startTime ?? '')
+  const [endTimeInput, setEndTimeInput] = useState(endTime ?? '')
+  useEffect(() => {
+    setBibInput(bib ?? '')
+    setStartTimeInput(startTime ?? '')
+    setEndTimeInput(endTime ?? '')
+  }, [bib, startTime, endTime])
+  const [editing, setEditing] = useState(false)
   const [activePhotoId, setActivePhotoId] = useState<string | null>(null)
   const [viewerItems, setViewerItems] = useState<FocusViewerItem[]>([])
   const [viewerLoadedPages, setViewerLoadedPages] = useState<Set<number>>(() => new Set())
   const [viewerLoadingDirection, setViewerLoadingDirection] = useState<FocusViewerDirection | null>(null)
   const [viewerLoadError, setViewerLoadError] = useState<string | null>(null)
-  const viewerOriginRef = useRef<HTMLElement | null>(null)
-  const galleryBrowseRef = useRef<HTMLElement | null>(null)
+  const viewerSession = useRef(0)
+  useEffect(() => {
+    viewerSession.current++
+    setActivePhotoId(null)
+    setViewerItems([])
+    setViewerLoadedPages(new Set())
+    setViewerLoadingDirection(null)
+  }, [nav.key])
   const [eventAccessToken, setEventAccessToken] = useState<string | null>(null)
   const [unlockSecret, setUnlockSecret] = useState('')
   const [unlockError, setUnlockError] = useState<string | null>(null)
@@ -147,10 +158,11 @@ export default function EventGallery() {
   const selectedTotal = event ? selectedCount * event.effective_photo_price_pence : 0
   const hasActiveFilters = !!(bib || startTime || endTime)
 
+  const publicSearch = gallerySearch(nav)
   useEffect(() => {
     if (!event || !eventRef || eventRef === event.slug) return
-    navigate(`/events/${event.slug}`, { replace: true })
-  }, [event, eventRef, navigate])
+    navigate({ pathname: `/events/${event.slug}`, search: publicSearch }, { replace: true })
+  }, [event, eventRef, navigate, publicSearch])
 
   const eventAccessKey = useMemo(() => event ? `eventAccess:${event.id}` : null, [event])
 
@@ -163,11 +175,10 @@ export default function EventGallery() {
     setEventAccessToken(token)
   }, [eventAccessKey])
 
-  const { data, isLoading: photosLoading, error: photosError } = useQuery({
-    queryKey: ['photos', event?.slug, page, bib, startTime, endTime, eventAccessToken],
-    queryFn: () => fetchPhotos(event!.slug, page, bib, startTime, endTime, eventAccessToken ?? undefined),
+  const { data, isLoading: photosLoading, error: photosError, refetch: reloadPhotos } = useQuery({
+    queryKey: ['photos', event?.slug, page, size, bib, startTime, endTime, eventAccessToken],
+    queryFn: () => fetchPhotos(event!.slug, page, bib, startTime, endTime, eventAccessToken ?? undefined, size),
     enabled: !!event && (!isEventLocked || !!eventAccessToken),
-    placeholderData: (prev) => prev,
   })
 
   useEffect(() => {
@@ -203,42 +214,28 @@ export default function EventGallery() {
 
   function handleFilterSubmit(e: FormEvent) {
     e.preventDefault()
-    setBib(bibInput.trim() || undefined)
-    setStartTime(startTimeInput || undefined)
-    setEndTime(endTimeInput || undefined)
-    setPage(1)
-    scrollToGalleryBrowse()
+    nav.change({ page: 1, bib: bibInput.trim() || undefined, startTime: startTimeInput || undefined, endTime: endTimeInput || undefined })
   }
 
   function clearFilters() {
-    setBib(undefined)
-    setStartTime(undefined)
-    setEndTime(undefined)
     setBibInput('')
     setStartTimeInput('')
     setEndTimeInput('')
-    setPage(1)
-    scrollToGalleryBrowse()
+    nav.change({ page: 1, bib: undefined, startTime: undefined, endTime: undefined })
   }
 
-  function scrollToGalleryBrowse() {
-    window.requestAnimationFrame(() => {
-      const target = galleryBrowseRef.current
-      if (!target) return
-      const stickyOffset = 72
-      const top = target.getBoundingClientRect().top + window.scrollY - stickyOffset
-      window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
-    })
-  }
-
-  function handlePageChange(nextPage: number) {
-    if (nextPage === page) return
-    setPage(nextPage)
-    scrollToGalleryBrowse()
+  const pager = {
+    page,
+    pages: data?.pages ?? 0,
+    onPage: (next: number) => {
+      if (next !== page) nav.change({ page: next })
+    },
   }
 
   const activeViewerIndex = viewerItems.findIndex((item) => item.photo.photo_id === activePhotoId)
   const activeViewerItem = activeViewerIndex >= 0 ? viewerItems[activeViewerIndex] : null
+  useGalleryPosition(nav, data, activeViewerItem ? { id: activeViewerItem.photo.photo_id, page: activeViewerItem.page } : undefined,
+    !!event && eventRef === event.slug)
   const viewerPageNumbers = useMemo(() => Array.from(viewerLoadedPages), [viewerLoadedPages])
   const minViewerPage = viewerPageNumbers.length ? Math.min(...viewerPageNumbers) : page
   const maxViewerPage = viewerPageNumbers.length ? Math.max(...viewerPageNumbers) : page
@@ -291,6 +288,7 @@ export default function EventGallery() {
         return viewerItems.filter((item) => item.page === targetPage)
       }
 
+      const session = viewerSession.current
       setViewerLoadingDirection(direction)
       setViewerLoadError(null)
       try {
@@ -301,8 +299,10 @@ export default function EventGallery() {
           startTime,
           endTime,
           eventAccessToken ?? undefined,
+          size,
         )
-        const nextItems = toViewerItems(response.photos, targetPage)
+        if (session !== viewerSession.current) return []
+        const nextItems = toViewerItems(response.photos, targetPage, size)
         setViewerItems((currentItems) => mergeViewerItems(currentItems, nextItems))
         setViewerLoadedPages((currentPages) => {
           const nextPages = new Set(currentPages)
@@ -311,19 +311,19 @@ export default function EventGallery() {
         })
         return nextItems
       } catch {
-        setViewerLoadError('Could not load more photos.')
+        if (session === viewerSession.current) setViewerLoadError('Could not load more photos.')
         return []
       } finally {
-        setViewerLoadingDirection(null)
+        if (session === viewerSession.current) setViewerLoadingDirection(null)
       }
     },
-    [bib, data, endTime, event?.slug, eventAccessToken, startTime, viewerItems, viewerLoadedPages],
+    [bib, data, size, endTime, event?.slug, eventAccessToken, startTime, viewerItems, viewerLoadedPages],
   )
 
   function handleOpenViewer(photo: Photo) {
     if (!data) return
-    viewerOriginRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setViewerItems(toViewerItems(data.photos, data.page))
+    viewerSession.current++
+    setViewerItems(toViewerItems(data.photos, data.page, size))
     setViewerLoadedPages(new Set([data.page]))
     setViewerLoadError(null)
     setActivePhotoId(photo.photo_id)
@@ -335,7 +335,11 @@ export default function EventGallery() {
     setViewerLoadedPages(new Set())
     setViewerLoadingDirection(null)
     setViewerLoadError(null)
-    requestAnimationFrame(() => viewerOriginRef.current?.focus())
+    viewerSession.current++
+    if (activeViewerItem) {
+      const target = activeViewerItem.page
+      nav.change({ page: target }, { id: activeViewerItem.photo.photo_id, page: target }, true)
+    }
   }
 
   async function handleViewerPrevious() {
@@ -459,7 +463,7 @@ export default function EventGallery() {
                 </div>
               </div>
               <Link
-                to="/cart"
+                to="/cart" state={{ fromGallery: true }}
                 className="inline-flex min-h-10 items-center justify-center rounded bg-sky-500 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-sky-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
               >
                 Review selected
@@ -507,7 +511,9 @@ export default function EventGallery() {
       )}
 
       {!eventError && (!isEventLocked || !!eventAccessToken) && (
-        <section ref={galleryBrowseRef} className="scroll-mt-20 space-y-5">
+        <section className="space-y-5 pb-24 md:pb-0"
+          onFocus={(e) => setEditing(e.target instanceof HTMLInputElement)}
+          onBlur={() => setEditing(false)}>
           <div className="rounded-lg border border-surface-700 bg-surface-900 p-4">
             <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-content">
               <SlidersHorizontal size={17} />
@@ -597,10 +603,7 @@ export default function EventGallery() {
                   <FilterPill
                     label={`Bib ${bib}`}
                     onClear={() => {
-                      setBib(undefined)
-                      setBibInput('')
-                      setPage(1)
-                      scrollToGalleryBrowse()
+                      nav.change({ page: 1, bib: undefined })
                     }}
                   />
                 )}
@@ -608,10 +611,7 @@ export default function EventGallery() {
                   <FilterPill
                     label={`From ${startTime}`}
                     onClear={() => {
-                      setStartTime(undefined)
-                      setStartTimeInput('')
-                      setPage(1)
-                      scrollToGalleryBrowse()
+                      nav.change({ page: 1, startTime: undefined })
                     }}
                   />
                 )}
@@ -619,10 +619,7 @@ export default function EventGallery() {
                   <FilterPill
                     label={`Until ${endTime}`}
                     onClear={() => {
-                      setEndTime(undefined)
-                      setEndTimeInput('')
-                      setPage(1)
-                      scrollToGalleryBrowse()
+                      nav.change({ page: 1, endTime: undefined })
                     }}
                   />
                 )}
@@ -630,83 +627,73 @@ export default function EventGallery() {
             )}
           </div>
 
-          {(eventLoading || photosLoading) && <PhotoSkeleton />}
+          <div id="gallery-results" tabIndex={-1} className="scroll-mt-20 space-y-4 outline-none" aria-busy={photosLoading}>
+            {(eventLoading || photosLoading) && <PhotoSkeleton />}
 
-          {photosError && !photosLoading && (
-            <div className="flex min-h-72 flex-col items-center justify-center gap-3 rounded-lg border border-surface-700 bg-surface-900 px-4 text-center text-content-muted">
-              <ImageOff size={36} />
-              <p className="font-medium text-content">Photos could not be loaded</p>
-              <p className="max-w-sm text-sm">Refresh the page or adjust your filters.</p>
-            </div>
-          )}
-
-          {data && data.photos.length === 0 && !photosLoading && (
-            <div className="flex min-h-72 flex-col items-center justify-center gap-3 rounded-lg border border-surface-700 bg-surface-900 px-4 text-center text-content-muted">
-              <ImageOff size={36} />
-              <p className="font-medium text-content">
-                {hasActiveFilters ? 'No photos match these filters' : 'No photos yet'}
-              </p>
-              <p className="max-w-sm text-sm">
-                {hasActiveFilters
-                  ? 'Clear the filters or widen the time range to keep searching.'
-                  : 'Photos will appear here once this event has been processed.'}
-              </p>
-              {hasActiveFilters && (
-                <Button type="button" variant="secondary" onClick={clearFilters}>
-                  Clear filters
-                </Button>
-              )}
-            </div>
-          )}
-
-          {data && data.photos.length > 0 && event && (
-            <>
-              <div className="masonry">
-                {data.photos.map((photo) => (
-                  <PhotoCard
-                    key={photo.photo_id}
-                    photo={photo}
-                    eventId={event.id}
-                    eventSlug={event.slug}
-                    eventName={event.name}
-                    onFullscreen={handleOpenViewer}
-                  />
-                ))}
+            {photosError && !photosLoading && (
+              <div className="flex min-h-72 flex-col items-center justify-center gap-3 rounded-lg border border-surface-700 bg-surface-900 px-4 text-center text-content-muted">
+                <ImageOff size={36} />
+                <p className="font-medium text-content">Photos could not be loaded</p>
+                <Button variant="secondary" onClick={() => void reloadPhotos()}>Retry this page</Button>
               </div>
+            )}
 
-              {data.pages > 1 && (
-                <div className="flex flex-col gap-3 rounded-lg border border-surface-700 bg-surface-900 p-3 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="text-center text-sm text-content-muted sm:text-left">
-                    Page <span className="font-medium text-content">{data.page}</span> of{' '}
-                    <span className="font-medium text-content">{data.pages}</span>
-                    <span className="hidden sm:inline"> - {data.total} photos</span>
+            {data && data.photos.length === 0 && !photosLoading && (
+              <div className="flex min-h-72 flex-col items-center justify-center gap-3 rounded-lg border border-surface-700 bg-surface-900 px-4 text-center text-content-muted">
+                <ImageOff size={36} />
+                <p className="font-medium text-content">
+                  {hasActiveFilters ? 'No photos match these filters' : 'No photos yet'}
+                </p>
+                <p className="max-w-sm text-sm">
+                  {hasActiveFilters
+                    ? 'Clear the filters or widen the time range to keep searching.'
+                    : 'Photos will appear here once this event has been processed.'}
+                </p>
+                {hasActiveFilters && (
+                  <Button type="button" variant="secondary" onClick={clearFilters}>
+                    Clear filters
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {data && data.photos.length > 0 && event && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-content-muted">
+                  <p role="status" className="tabular-nums">
+                    Showing <strong className="text-content">{(page - 1) * size + 1}–{(page - 1) * size + data.photos.length}</strong> of {data.total.toLocaleString('en-GB')} photos
                   </p>
-                  <div className="grid grid-cols-2 gap-2 sm:flex">
-                    <Button
-                      variant="secondary"
-                      disabled={page === 1}
-                      onClick={() => handlePageChange(Math.max(1, page - 1))}
-                      className="min-h-10"
-                    >
-                      <ChevronLeft size={16} />
-                      Previous
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      disabled={page === data.pages}
-                      onClick={() => handlePageChange(Math.min(data.pages, page + 1))}
-                      className="min-h-10"
-                    >
-                      Next
-                      <ChevronRight size={16} />
-                    </Button>
-                  </div>
+                  <label className="flex items-center gap-2">Photos per page
+                    <select className="min-h-11 rounded-md border border-surface-700 bg-surface-900 px-3 text-base text-content"
+                      value={size} onChange={(e) => nav.resize(Number(e.target.value), data)}>
+                      {pageSizes.map(n => <option key={n}>{n}</option>)}
+                    </select>
+                  </label>
                 </div>
-              )}
-            </>
-          )}
+                <GalleryPagination label="Above photos" {...pager} />
+                <div className="masonry">
+                  {data.photos.map((photo) => (
+                    <PhotoCard
+                      key={photo.photo_id}
+                      photo={photo}
+                      eventId={event.id}
+                      eventSlug={event.slug}
+                      eventName={event.name}
+                      onFullscreen={handleOpenViewer}
+                    />
+                  ))}
+                </div>
+
+                <GalleryPagination label="Below photos" {...pager} />
+              </>
+            )}
+          </div>
         </section>
       )}
+
+      {!activePhotoId && !editing && <SelectedActionBar navigation={pager.pages > 1
+        ? <GalleryPagination mobile label="Browse photos" {...pager} />
+        : undefined} />}
 
       {activePhotoId && activeViewerItem && event && data && (
         <FocusViewer
