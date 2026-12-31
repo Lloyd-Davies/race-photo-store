@@ -36,6 +36,7 @@ export default function PhotoCard({ photo, eventId, eventSlug, eventName, onFull
   return (
     <div
       ref={ref}
+      data-gallery-photo={photo.photo_id}
       className={`masonry-item group relative cursor-pointer overflow-hidden rounded-lg bg-surface-900 transition-transform hover:scale-[1.01] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
         inCart ? 'ring-2 ring-sky-500 ring-offset-2 ring-offset-surface-950' : ''
       }`}
@@ -44,6 +45,7 @@ export default function PhotoCard({ photo, eventId, eventSlug, eventName, onFull
       tabIndex={0}
       aria-pressed={inCart}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return
         if (e.key !== 'Enter' && e.key !== ' ') return
         e.preventDefault()
         toggle(e as unknown as React.MouseEvent)

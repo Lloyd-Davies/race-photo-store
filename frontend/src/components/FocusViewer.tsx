@@ -351,7 +351,7 @@ export default function FocusViewer({
 
               {selectedCount > 0 ? (
                 <Link
-                  to="/cart"
+                  to="/cart" state={{ fromGallery: true }}
                   className="inline-flex min-h-11 items-center justify-center gap-2 rounded bg-white px-4 py-2 text-sm font-semibold text-black transition-colors hover:bg-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 >
                   <ShoppingBag size={17} />

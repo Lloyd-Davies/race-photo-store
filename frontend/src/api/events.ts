@@ -77,8 +77,9 @@ export const fetchPhotos = (
   startTime?: string,
   endTime?: string,
   eventAccessToken?: string,
+  pageSize = PHOTO_PAGE_SIZE,
 ) => {
-  const params = new URLSearchParams({ page: String(page), page_size: String(PHOTO_PAGE_SIZE) })
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
   if (bib) params.set('bib', bib)
   if (startTime) params.set('start_time', startTime)
   if (endTime) params.set('end_time', endTime)

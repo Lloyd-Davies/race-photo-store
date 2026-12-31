@@ -83,7 +83,7 @@ export default function Layout() {
 
       {/* Cart drawer */}
       <CartDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
-      <SelectedActionBar />
+      {!location.pathname.startsWith('/events/') && <SelectedActionBar />}
     </div>
   )
 }

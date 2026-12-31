@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Trash2, ArrowLeft, Mail } from 'lucide-react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useCartStore } from '../store/cart'
@@ -21,6 +21,7 @@ export default function Cart() {
   const [email, setEmail] = useState('')
   const [error, setError] = useState<string | null>(null)
   const navigate = useNavigate()
+  const location = useLocation()
   const siteConfig = useSiteConfig()
   const { data: events } = useQuery({ queryKey: ['events'], queryFn: fetchEvents })
   const event = events?.find((e) => e.id === eventId)
@@ -75,6 +76,12 @@ export default function Cart() {
     <div className="mx-auto max-w-xl min-w-0 px-4 py-10 sm:px-6">
       <Link
         to={galleryPath}
+        onClick={(e) => {
+          if (location.state?.fromGallery && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
+            e.preventDefault()
+            navigate(-1)
+          }
+        }}
         className="flex items-center gap-1 text-sm text-gray-400 hover:text-gray-200 mb-6 transition-colors"
       >
         <ArrowLeft size={16} />
