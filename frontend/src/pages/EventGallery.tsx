@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { fetchEvent, fetchPhotos, unlockEvent } from '../api/events'
 import type { Photo } from '../api/events'
+import CaptureTimeline from '../components/CaptureTimeline'
 import GalleryPagination from '../components/GalleryPagination'
 import SelectedActionBar from '../components/SelectedActionBar'
 import { gallerySearch, pageSizes, useGalleryNavigation, useGalleryPosition } from '../hooks/useGalleryNavigation'
@@ -127,6 +128,8 @@ export default function EventGallery() {
     setEndTimeInput(endTime ?? '')
   }, [bib, startTime, endTime])
   const [editing, setEditing] = useState(false)
+  const [showBar, setShowBar] = useState(typeof IntersectionObserver === 'undefined')
+  const resultsRef = useRef<HTMLDivElement>(null)
   const [activePhotoId, setActivePhotoId] = useState<string | null>(null)
   const [viewerItems, setViewerItems] = useState<FocusViewerItem[]>([])
   const [viewerLoadedPages, setViewerLoadedPages] = useState<Set<number>>(() => new Set())
@@ -154,6 +157,19 @@ export default function EventGallery() {
   })
 
   const isEventLocked = !!event?.is_password_protected
+  const canBrowse = !eventError && (!isEventLocked || !!eventAccessToken)
+  useEffect(() => {
+    const results = resultsRef.current
+    if (!canBrowse || !results || typeof IntersectionObserver === 'undefined') return
+    // Leave room for both pager and selection rows. Blurring a time field
+    // must never place the floating bar over Apply before its click fires.
+    const observer = new IntersectionObserver(([entry]) => setShowBar(entry.isIntersecting), {
+      rootMargin: '0px 0px -190px 0px',
+    })
+    observer.observe(results)
+    return () => observer.disconnect()
+  }, [canBrowse])
+
   const selectedCount = event && selectedEventId === event.id ? selectedItems.length : 0
   const selectedTotal = event ? selectedCount * event.effective_photo_price_pence : 0
   const hasActiveFilters = !!(bib || startTime || endTime)
@@ -510,7 +526,7 @@ export default function EventGallery() {
         </section>
       )}
 
-      {!eventError && (!isEventLocked || !!eventAccessToken) && (
+      {canBrowse && (
         <section className="space-y-5 pb-24 md:pb-0"
           onFocus={(e) => setEditing(e.target instanceof HTMLInputElement)}
           onBlur={() => setEditing(false)}>
@@ -519,6 +535,7 @@ export default function EventGallery() {
               <SlidersHorizontal size={17} />
               Find photos
             </div>
+            <p className="mb-3 text-xs text-content-muted">UK time (GMT or BST). The entire end minute is included.</p>
             <form onSubmit={handleFilterSubmit} className="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,11rem)_minmax(0,11rem)_auto_auto] lg:items-end">
               <label className="block min-w-0">
                 <span className="mb-1.5 block text-xs font-medium uppercase tracking-[0.12em] text-content-muted">
@@ -594,6 +611,17 @@ export default function EventGallery() {
               </div>
             </form>
 
+            {event && (
+              <CaptureTimeline slug={event.slug} token={eventAccessToken ?? undefined}
+                bib={bib} start={startTime} end={endTime}
+                onSelect={(from, until) => {
+                  setStartTimeInput(from ?? '')
+                  setEndTimeInput(until ?? '')
+                  nav.change({ page: 1, startTime: from, endTime: until })
+                }}
+              />
+            )}
+
             {hasActiveFilters && (
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 <span className="text-xs font-medium uppercase tracking-[0.12em] text-content-muted">
@@ -627,7 +655,7 @@ export default function EventGallery() {
             )}
           </div>
 
-          <div id="gallery-results" tabIndex={-1} className="scroll-mt-20 space-y-4 outline-none" aria-busy={photosLoading}>
+          <div ref={resultsRef} id="gallery-results" tabIndex={-1} className="scroll-mt-20 space-y-4 outline-none" aria-busy={photosLoading}>
             {(eventLoading || photosLoading) && <PhotoSkeleton />}
 
             {photosError && !photosLoading && (
@@ -691,7 +719,7 @@ export default function EventGallery() {
         </section>
       )}
 
-      {!activePhotoId && !editing && <SelectedActionBar navigation={pager.pages > 1
+      {!activePhotoId && !editing && showBar && <SelectedActionBar navigation={pager.pages > 1
         ? <GalleryPagination mobile label="Browse photos" {...pager} />
         : undefined} />}
 
