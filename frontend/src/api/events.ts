@@ -70,6 +70,17 @@ export const fetchEvent = (eventRef: string) =>
 
 export const fetchAdminEvents = () => apiGet<Event[]>('/admin/events')
 
+export interface PhotoTimeBucket {
+  start_minute: number
+  count: number
+}
+
+export function fetchPhotoTimes(eventRef: string, bib?: string, eventAccessToken?: string) {
+  const query = bib ? '?' + new URLSearchParams({ bib }) : ''
+  const headers = eventAccessToken ? { 'X-Event-Access': eventAccessToken } : undefined
+  return apiGet<PhotoTimeBucket[]>(`/events/${encodeURIComponent(eventRef)}/photo-times${query}`, headers)
+}
+
 export const fetchPhotos = (
   eventRef: string,
   page = 1,

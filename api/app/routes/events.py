@@ -1,18 +1,18 @@
 import math
 import logging
-from datetime import datetime, time, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import cast, Time, func, or_
+from sqlalchemy import extract, func, or_, select
 
 from app.deps import get_db
 from app.event_access import create_event_access_token, verify_event_access_token, verify_event_password
 from app.rate_limit import enforce_rate_limit
-from app.schemas import EventOut, EventUnlockOut, EventUnlockRequest, PhotoListOut, PhotoOut
+from app.schemas import EventOut, EventUnlockOut, EventUnlockRequest, PhotoListOut, PhotoOut, PhotoTimeBucket
 from photostore.config import settings
 from photostore.models import Event, EventStatus, Photo, PhotoTag
 from photostore.pricing import effective_photo_price_pence, get_app_settings
@@ -198,59 +198,98 @@ def get_event(event_ref: str, db: Session = Depends(get_db)) -> EventOut:
     return _event_out(event, get_app_settings(db))
 
 
-@router.get("/events/{event_ref}/photos", response_model=PhotoListOut)
-def list_photos(
-    event_ref: str,
-    page: int = Query(1, ge=1),
-    bib: Optional[str] = Query(None),
-    start_time: Optional[str] = Query(None, description="Filter captured_at >= HH:MM"),
-    end_time: Optional[str] = Query(None, description="Filter captured_at <= HH:MM"),
-    page_size: int = Query(50, ge=1, le=200),
-    x_event_access: Optional[str] = Header(None),
-    db: Session = Depends(get_db),
-) -> PhotoListOut:
+def _gallery_event(event_ref: str, x_event_access: str | None, db: Session) -> Event | None:
     event = _resolve_visible_event_ref(event_ref, db)
-    if not event:
-        return PhotoListOut(photos=[], total=0, page=page, pages=1)
-
-    if event.is_password_protected and not verify_event_access_token(x_event_access, event.id):
+    if event and event.is_password_protected and not verify_event_access_token(x_event_access, event.id):
         raise HTTPException(401, "Event is locked. Unlock required.")
+    return event
 
+
+def _gallery_photos(db: Session, event: Event, bib: str | None):
     q = db.query(Photo).filter(Photo.event_id == event.id)
 
     if bib is not None:
         bib_value = bib.strip()
         tag_value = func.trim(PhotoTag.value)
-        q = q.join(PhotoTag).filter(PhotoTag.tag_type == "bib")
+        tags = select(PhotoTag.photo_id).where(PhotoTag.tag_type == "bib")
         if bib_value.isdigit():
             normalized_digits = bib_value.lstrip("0") or "0"
-            q = q.filter(
+            tags = tags.where(
                 or_(
                     tag_value == bib_value,
                     func.ltrim(tag_value, "0") == normalized_digits,
                 )
             )
         else:
-            q = q.filter(tag_value == bib_value)
-        q = q.distinct()
+            tags = tags.where(tag_value == bib_value)
+        q = q.filter(Photo.id.in_(tags))
 
-    start_time_obj: time | None = None
-    end_time_obj: time | None = None
+    return q
+
+
+def _capture_minute():
+    # Convert each UTC instant before extracting the clock time. This works
+    # across UK clock changes regardless of the database session timezone.
+    local = func.timezone("Europe/London", Photo.captured_at)
+    return extract("hour", local) * 60 + extract("minute", local)
+
+
+def _parse_minute(value: str) -> int:
     try:
-        if start_time:
-            start_time_obj = datetime.strptime(start_time, "%H:%M").time()
-        if end_time:
-            end_time_obj = datetime.strptime(end_time, "%H:%M").time()
+        parsed = datetime.strptime(value, "%H:%M")
     except ValueError:
         raise HTTPException(400, "Invalid time format. Use HH:MM")
+    return parsed.hour * 60 + parsed.minute
 
-    if start_time_obj or end_time_obj:
-        q = q.filter(Photo.captured_at.is_not(None))
-        captured_time = cast(Photo.captured_at, Time)
-        if start_time_obj:
-            q = q.filter(captured_time >= start_time_obj)
-        if end_time_obj:
-            q = q.filter(captured_time <= end_time_obj)
+
+@router.get("/events/{event_ref}/photo-times", response_model=list[PhotoTimeBucket])
+def photo_times(
+    event_ref: str,
+    bib: Optional[str] = Query(None),
+    x_event_access: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+) -> list[PhotoTimeBucket]:
+    """Nonempty five-minute UK time slots for the whole gallery or applied bib."""
+    event = _gallery_event(event_ref, x_event_access, db)
+    if not event:
+        return []
+
+    bucket = func.floor(_capture_minute() / 5).label("bucket")
+    rows = (
+        _gallery_photos(db, event, bib)
+        .filter(Photo.captured_at.is_not(None))
+        .with_entities(bucket, func.count(Photo.id))
+        .group_by("bucket")
+        .order_by("bucket")
+        .all()
+    )
+    return [PhotoTimeBucket(start_minute=int(index) * 5, count=count) for index, count in rows]
+
+
+@router.get("/events/{event_ref}/photos", response_model=PhotoListOut)
+def list_photos(
+    event_ref: str,
+    page: int = Query(1, ge=1),
+    bib: Optional[str] = Query(None),
+    start_time: Optional[str] = Query(None, description="First UK minute, inclusive (HH:MM)"),
+    end_time: Optional[str] = Query(None, description="Last UK minute, inclusive (HH:MM)"),
+    page_size: int = Query(50, ge=1, le=200),
+    x_event_access: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+) -> PhotoListOut:
+    event = _gallery_event(event_ref, x_event_access, db)
+    if not event:
+        return PhotoListOut(photos=[], total=0, page=page, pages=1)
+
+    q = _gallery_photos(db, event, bib)
+    if start_time or end_time:
+        minute = _capture_minute()
+        start = _parse_minute(start_time) if start_time else 0
+        end = _parse_minute(end_time) if end_time else 1439
+        if start > end:  # A range spanning midnight, e.g. 23:55 through 00:04.
+            q = q.filter(or_(minute >= start, minute <= end))
+        else:
+            q = q.filter(minute.between(start, end))
 
     total = q.count()
     photos = q.order_by(Photo.captured_at.asc().nullslast(), Photo.id.asc()).offset((page - 1) * page_size).limit(page_size).all()

@@ -11,10 +11,17 @@ vi.mock('../hooks/useIntersection', () => ({ useIntersection: () => [{ current: 
 
 const event = { id: 1, slug: 'race', name: 'Race', currency: 'GBP', effective_photo_price_pence: 500 }
 const requests: URL[] = []
+const timelines: URL[] = []
 function mount(path: string, locked = false, failOnce = false) {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     const request = new URL(url, 'https://example.com')
     if (request.pathname === '/api/events') return Response.json([event])
+    if (request.pathname.endsWith('/photo-times')) {
+      timelines.push(request)
+      return Response.json(request.searchParams.get('bib') === '0' ? [] : [
+        { start_minute: 720, count: 43 }, { start_minute: 1435, count: 1 },
+      ])
+    }
     if (!request.pathname.endsWith('/photos')) return Response.json({ ...event, is_password_protected: locked })
     requests.push(request)
     if (failOnce) {
@@ -63,6 +70,7 @@ afterEach(() => {
   useCartStore.getState().clear()
   vi.unstubAllGlobals()
   requests.length = 0
+  timelines.length = 0
 })
 
 it('normalises invalid page, size and time values', () => {
@@ -146,6 +154,7 @@ it('does not request photos for a locked gallery before unlock', async () => {
   mount('/events/race?page=2', true)
   await screen.findByText('Unlock event')
   expect(requests).toHaveLength(0)
+  expect(timelines).toHaveLength(0)
 })
 
 it('retries a failed page without losing its filters or page size', async () => {
@@ -160,4 +169,60 @@ it('does not toggle selection when activating the fullscreen control from the ke
   await waitForCard(1)
   fireEvent.keyDown(screen.getAllByLabelText('Open fullscreen viewer')[0], { key: 'Enter' })
   expect(useCartStore.getState().items).toHaveLength(0)
+})
+
+it('uses five-minute slots for the applied bib across pages and restores all times', async () => {
+  const router = mount('/events/race?page=7&bib=042&page_size=30')
+  await waitForCard(181)
+  const start = await screen.findByLabelText('12:00 to 12:04, 43 photos')
+  expect(timelines[0].search).toBe('?bib=042')
+  fireEvent.click(start)
+  await waitForCard(1)
+  expect(start).toHaveAttribute('aria-pressed', 'true')
+  expect(router.location.search).toBe('?page_size=30&bib=042&start_time=12%3A00&end_time=12%3A04')
+  fireEvent.click(screen.getByLabelText('23:55 to 23:59, 1 photo'))
+  expect(router.location.search).toContain('end_time=23%3A59')
+  fireEvent.click(screen.getByText('All times'))
+  expect(router.location.search).toBe('?page_size=30&bib=042')
+  expect(timelines).toHaveLength(1)
+})
+
+it('hides empty timelines and still allows manual same-minute searches', async () => {
+  const router = mount('/events/race?bib=0')
+  await screen.findByText('No photos match these filters')
+  expect(screen.queryByText('Browse by time')).toBeNull()
+  const fields = screen.getAllByPlaceholderText('HH:MM')
+  for (const field of fields) fireEvent.change(field, { target: { value: '1202' } })
+  fireEvent.click(screen.getByText('Apply'))
+  expect(router.location.search).toBe('?bib=0&start_time=12%3A02&end_time=12%3A02')
+})
+
+it('keeps the pager out of the way between input blur and Apply on a phone', async () => {
+  let setVisible!: (visible: boolean) => void
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+      setVisible = visible => callback([{ isIntersecting: visible }])
+    }
+    observe() {}
+    disconnect() {}
+  })
+  const router = mount('/events/race?page=2')
+  await waitForCard(61)
+  act(() => setVisible(true))
+  expect(screen.getByLabelText('Browse photos')).toBeInTheDocument()
+  act(() => setVisible(false))
+  const input = screen.getAllByPlaceholderText('HH:MM')[1]
+  fireEvent.focus(input)
+  fireEvent.change(input, { target: { value: '1202' } })
+  const apply = screen.getByText('Apply')
+  fireEvent.mouseDown(apply)
+  fireEvent.blur(input)
+  fireEvent.focus(apply)
+  expect(screen.queryByLabelText('Browse photos')).toBeNull()
+  fireEvent.mouseUp(apply)
+  fireEvent.click(apply)
+  await waitForCard(1)
+  expect(router.location.search).toBe('?end_time=12%3A02')
+  act(() => setVisible(true))
+  expect(screen.getByLabelText('Browse photos')).toBeInTheDocument()
 })

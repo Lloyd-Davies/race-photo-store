@@ -63,6 +63,11 @@ class PhotoOut(BaseModel):
     preview_height: Optional[int] = None
 
 
+class PhotoTimeBucket(BaseModel):
+    start_minute: int
+    count: int
+
+
 class PhotoListOut(BaseModel):
     photos: list[PhotoOut]
     total: int

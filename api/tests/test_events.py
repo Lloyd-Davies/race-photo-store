@@ -781,3 +781,61 @@ def test_get_event_proof_hidden_event_returns_not_found(client, db_session, tmp_
 
     resp = client.get(f"/api/events/{event.id}/photos/hidden-proof-001/proof")
     assert resp.status_code == 404
+
+
+def test_gallery_minute_boundaries(client, db_session, test_event, test_photos):
+    from datetime import datetime, timezone
+
+    for photo, (minute, second) in zip(test_photos, [(4, 0), (4, 59), (5, 0)]):
+        photo.captured_at = datetime(2026, 12, 31, 12, minute, second, 999999, tzinfo=timezone.utc)
+    db_session.flush()
+    base = f"/api/events/{test_event.slug}"
+    assert client.get(f"{base}/photo-times").json() == [
+        {"start_minute": 720, "count": 2}, {"start_minute": 725, "count": 1},
+    ]
+    for query, expected in [
+        ("start_time=12:04&end_time=12:04", 2), ("end_time=12:04", 2),
+        ("start_time=12:05", 1), ("start_time=12:00&end_time=12:04", 2),
+    ]:
+        assert client.get(f"{base}/photos?{query}").json()["total"] == expected
+
+
+def test_gallery_time_dst_and_midnight(client, db_session, test_event, test_photos):
+    from datetime import datetime
+    from sqlalchemy import text
+
+    db_session.execute(text("SET LOCAL TIME ZONE 'America/New_York'"))
+    base = f"/api/events/{test_event.id}"
+    for instants, expected in [
+        (["2026-03-29T00:59:59", "2026-03-29T01:00:00"], [(55, 1), (120, 1)]),
+        (["2026-10-25T00:01:00", "2026-10-25T01:01:00"], [(60, 2)]),
+        (["2026-07-01T22:59:59", "2026-07-01T23:00:00"], [(0, 1), (1435, 1)]),
+    ]:
+        for photo, iso in zip(test_photos, instants):
+            photo.captured_at = datetime.fromisoformat(iso + "+00:00")
+        db_session.flush()
+        assert client.get(f"{base}/photo-times").json() == [
+            {"start_minute": start, "count": count} for start, count in expected
+        ]
+    assert client.get(f"{base}/photos?start_time=23:59&end_time=00:00").json()["total"] == 2
+    assert client.get(f"{base}/photos?end_time=00:00").json()["total"] == 1
+    assert client.get(f"{base}/photos").json()["total"] == 3
+
+
+def test_timeline_bib_visibility_and_missing_times(client, db_session, test_event, test_photos):
+    from datetime import datetime, timezone
+    from photostore.models import PhotoTag
+
+    base = f"/api/events/{test_event.slug}"
+    assert client.get(f"{base}/photo-times").json() == []
+    for photo in test_photos[:2]:
+        photo.captured_at = datetime(2026, 7, 1, 12, 1, tzinfo=timezone.utc)
+    for value in ("42", "0042"):
+        db_session.add(PhotoTag(photo_id=test_photos[0].id, tag_type="bib", value=value, confidence=1))
+    db_session.flush()
+    assert client.get(f"{base}/photo-times?bib=042").json() == [{"start_minute": 780, "count": 1}]
+    assert client.get(f"{base}/photos?bib=042&start_time=13:00&end_time=13:04").json()["total"] == 1
+    assert client.get("/api/events/unknown-race/photo-times").json() == []
+    test_event.is_password_protected = True
+    db_session.flush()
+    assert client.get(f"{base}/photo-times").status_code == 401
