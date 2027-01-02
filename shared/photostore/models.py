@@ -159,6 +159,16 @@ class Photo(Base):
     tags = relationship("PhotoTag", back_populates="photo")
 
 
+class DeletedPhoto(Base):
+    """A photo the operator deleted, so the desktop app does not upload it again."""
+
+    __tablename__ = "deleted_photos"
+
+    event_id = Column(Integer, ForeignKey("events.id", ondelete="CASCADE"), primary_key=True)
+    photo_id = Column(String, primary_key=True)
+    deleted_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class PhotoTag(Base):
     __tablename__ = "photo_tags"
 

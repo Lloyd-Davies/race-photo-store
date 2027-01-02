@@ -160,3 +160,34 @@ def test_recovery_releases_order_when_originals_arrive(copier, db_session, monke
     module.recover_orders.run()
     assert order.status == OrderStatus.READY
     assert db_session.query(OrderActivity).filter_by(order_id=order.id, action="ORIGINALS_ARRIVED").count() == 1
+
+
+def test_checking_previews_again_does_not_stop_an_originals_copy(copier, db_session, monkeypatch):
+    from photostore.models import AssetType, EventAssetMigration
+    module, r2, storage, event, previews = copier  # Previews are queued for another check.
+    originals = EventAssetMigration(event_id=event.id, asset_type=AssetType.ORIGINALS,
+                                    status=AssetMigrationStatus.QUEUED)
+    db_session.add(originals)
+    db_session.flush()
+    clock = iter([0, 0, 1000])
+    monkeypatch.setattr(module, "monotonic", lambda: next(clock))
+    module.migrate_event_assets.run(event.id, "ORIGINALS")
+    assert originals.status == AssetMigrationStatus.RUNNING
+    previews.status = AssetMigrationStatus.FAILED  # Nor does a failed check once the copy has started.
+    db_session.flush()
+    monkeypatch.setattr(module, "monotonic", lambda: 0)
+    module.migrate_event_assets.run(event.id, "ORIGINALS")
+    assert originals.status == AssetMigrationStatus.READY and originals.migrated_count == 2
+
+
+def test_originals_copy_still_needs_previews_first(copier, db_session):
+    from photostore.models import AssetType, EventAssetMigration
+    module, r2, storage, event, previews = copier
+    previews.status = AssetMigrationStatus.FAILED
+    originals = EventAssetMigration(event_id=event.id, asset_type=AssetType.ORIGINALS,
+                                    status=AssetMigrationStatus.QUEUED)
+    db_session.add(originals)
+    db_session.flush()
+    with pytest.raises(ValueError, match="Proof migration"):
+        module.migrate_event_assets.run(event.id, "ORIGINALS")
+    assert originals.status == AssetMigrationStatus.FAILED and not r2.uploads

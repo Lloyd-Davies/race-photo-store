@@ -30,7 +30,7 @@ def _migration_path(photo: Photo, asset_type: AssetType) -> str:
     return photo.proof_path if asset_type == AssetType.PROOFS else photo.original_path
 
 
-def _check_originals_allowed(db, event: Event) -> None:
+def _check_previews_copied(db, event: Event) -> None:
     proofs = (
         db.query(EventAssetMigration)
         .filter(
@@ -39,10 +39,9 @@ def _check_originals_allowed(db, event: Event) -> None:
         )
         .first()
     )
-    if not proofs or proofs.status != AssetMigrationStatus.READY:
+    # A preview copy that is being checked again was already complete once.
+    if not proofs or proofs.status not in {AssetMigrationStatus.READY, *ACTIVE}:
         raise ValueError("Proof migration must be ready before originals")
-    if event.status == EventStatus.ARCHIVED:
-        raise ValueError("Archived events must be restored before migrating originals")
 
 
 def _copy_photo(local_storage, r2_storage, key: str) -> bool:
@@ -64,7 +63,10 @@ def _run_slice(db, migration: EventAssetMigration, event: Event) -> bool:
     """Copy photos until finished or out of time. Returns True when finished."""
     asset_type = migration.asset_type
     if asset_type == AssetType.ORIGINALS:
-        _check_originals_allowed(db, event)
+        if event.status == EventStatus.ARCHIVED:
+            raise ValueError("Archived events must be restored before migrating originals")
+        if migration.status == AssetMigrationStatus.QUEUED:
+            _check_previews_copied(db, event)
 
     now = datetime.now(timezone.utc)
     if migration.status == AssetMigrationStatus.QUEUED:

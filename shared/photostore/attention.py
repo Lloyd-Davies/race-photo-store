@@ -16,6 +16,7 @@ from .models import (
     EventAssetMigration,
     EventStatus,
     Order,
+    OrderStatus,
     Photo,
     PhotoState,
     RecoveryJob,
@@ -28,6 +29,8 @@ from .storage import (
 )
 
 COPY_STALLED_AFTER = timedelta(minutes=15)
+# Stripe closes an unpaid checkout after 24 hours and tells the store.
+PENDING_TOO_LONG = timedelta(hours=26)
 NOTICE_KEPT_FOR = timedelta(hours=24)
 FAILED_EMAIL = (CommunicationStatus.FAILED, CommunicationStatus.BOUNCED, CommunicationStatus.BLOCKED)
 SENT_EMAIL = (CommunicationStatus.SENT, CommunicationStatus.DELIVERED)
@@ -73,11 +76,28 @@ def _order_issues(db) -> list[Issue]:
 
     waiting = db.query(Order).filter(Order.originals_waiting_since.is_not(None)).order_by(Order.id)
     for order in waiting:
-        if not exclusion(order, db):
+        reason = exclusion(order, db)
+        fully_refunded = bool(order.stripe_amount_paid_pence
+                              and (order.stripe_amount_refunded_pence or 0) >= order.stripe_amount_paid_pence)
+        if reason and not fully_refunded and not exclusion(order, db, allow_refund=True):
+            issues.append(Issue(
+                f"waiting-refund:{order.id}", "waiting", f"Order #{order.id} is on hold after a refund",
+                "The rest of the order has not been sent. Open it and release the remaining photos.",
+                order_id=order.id))
+        elif not reason:
             issues.append(Issue(
                 f"waiting:{order.id}", "waiting", f"Order #{order.id} is waiting for full-size photos",
                 "The customer has paid. Upload the missing originals and the order is sent automatically.",
                 order_id=order.id, grace=timedelta(hours=24)))
+
+    locked_out = (db.query(Order).join(Delivery, Delivery.order_id == Order.id)
+                  .filter(Order.status == OrderStatus.READY,
+                          Delivery.expires_at > datetime.now(timezone.utc),
+                          Delivery.download_count >= Delivery.max_downloads).order_by(Order.id))
+    for order in locked_out:
+        issues.append(Issue(f"limit:{order.id}", "limit", f"Order #{order.id} has used all its downloads",
+                            "The customer can no longer download the ZIP. Reset delivery if they need it again.",
+                            order_id=order.id))
 
     # A failed email is settled once a later one reaches the same customer.
     later = (db.query(Communication.order_id, func.max(Communication.id).label("last_id"))
@@ -98,6 +118,16 @@ def _order_issues(db) -> list[Issue]:
         issues.append(Issue(f"recovery:{job.id}", "payment", f"{what} not confirmed for order #{job.order_id}",
                             "Automatic checks with Stripe ran out. Open the order and sync it with Stripe.",
                             order_id=job.order_id))
+
+    reviewed = db.query(RecoveryJob.order_id).filter(RecoveryJob.status == "REVIEW", RecoveryJob.kind == "payment")
+    stuck = (db.query(Order.id).filter(
+        Order.status == OrderStatus.PENDING,
+        Order.created_at < datetime.now(timezone.utc) - PENDING_TOO_LONG,
+        ~Order.id.in_(reviewed)).order_by(Order.id))
+    for row in stuck:
+        issues.append(Issue(f"pending:{row.id}", "payment", f"Order #{row.id} has been unpaid for over a day",
+                            "Stripe has not said whether it was paid or abandoned. Open the order and sync it with Stripe.",
+                            order_id=row.id))
     return issues
 
 

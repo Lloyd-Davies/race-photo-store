@@ -84,7 +84,7 @@ from photostore.models import (
     AssetMigrationStatus,
     AssetType,
     Cart, Communication, CommunicationKind, CommunicationStatus,
-    Delivery, DeliveryZipStatus, Event, EventAssetMigration, EventStatus,
+    DeletedPhoto, Delivery, DeliveryZipStatus, Event, EventAssetMigration, EventStatus,
     Order, OrderItem, OrderStatus,
     OrderActivity, OrderDiscount, OrderRefund, Photo, PhotoState, PhotoTag, StripeEvent,
 )
@@ -99,7 +99,7 @@ from photostore.storage import (
     get_zip_storage_backend_name,
     server_file_sizes,
 )
-from app.fulfillment import confirm_payment
+from app.fulfillment import confirm_payment, release_refunded_order
 from app.order_activity import record_order_activity
 from app.stripe_event_store import store_stripe_event
 from app.stripe_pricing_queue import enqueue_order_pricing_sync_after_commit
@@ -354,6 +354,8 @@ def _to_admin_order_out(order: Order, item_count: int, delivery: Delivery | None
         zip_expires_at=delivery.zip_expires_at if delivery else None,
         zip_error=delivery.zip_error if delivery else None,
         originals_waiting_since=order.originals_waiting_since,
+        refund_hold=bool(order.originals_waiting_since
+                         and (order.stripe_amount_refunded_pence or order.refunds)),
     )
 
 
@@ -1474,21 +1476,25 @@ def update_checkout_settings(
     return get_admin_settings(db)
 
 
+def _deleted_photo_ids(event_id: int, db: Session) -> set[str]:
+    return {row[0] for row in db.query(DeletedPhoto.photo_id).filter(DeletedPhoto.event_id == event_id)}
+
+
 @router.get(
     "/events/{event_id}/photo_ids",
     response_model=PhotoIdsOut,
     dependencies=[Depends(require_admin)],
 )
 def get_photo_ids(event_id: int, db: Session = Depends(get_db)) -> PhotoIdsOut:
-    """Return all photo_id stems already stored for this event.
+    """Return all photo_id stems the desktop app should treat as already sent.
 
-    Used by the preprocessor deploy worker to skip photos already uploaded.
+    Includes photos the operator deleted, which must not be uploaded again.
     """
     event = db.query(Event).filter(Event.id == event_id).first()
     if not event:
         raise HTTPException(404, "Event not found")
     ids = [row[0] for row in db.query(Photo.id).filter(Photo.event_id == event_id).all()]
-    return PhotoIdsOut(photo_ids=ids)
+    return PhotoIdsOut(photo_ids=[*ids, *sorted(_deleted_photo_ids(event_id, db) - set(ids))])
 
 
 @router.post('/events/{event_id}/photos/verify', response_model=PhotoVerificationResult,
@@ -1499,7 +1505,9 @@ def verify_photo(event_id: int, payload: PhotoVerificationRequest,
         raise HTTPException(404, 'Event not found')
     photo = db.query(Photo).filter(Photo.id == payload.photo_id, Photo.event_id == event_id).first()
     if photo is None:
-        return PhotoVerificationResult(status='missing')
+        # Nothing is left to do for a deleted photo, which the app knows as "matching".
+        deleted = db.get(DeletedPhoto, (event_id, payload.photo_id)) is not None
+        return PhotoVerificationResult(status='matching' if deleted else 'missing')
     if payload.kind == 'original' and photo.state != PhotoState.READY:
         return PhotoVerificationResult(status='missing')
     key = photo.proof_path if payload.kind == 'proof' else photo.original_path
@@ -1547,7 +1555,9 @@ def get_photo_upload_status(
     if requested:
         query = query.filter(Photo.id.in_(requested))
     records = {photo.id: photo for photo in query.all()}
-    output_ids = requested or sorted(records)
+    deleted = _deleted_photo_ids(event_id, db) - set(records)
+    # Deleted photos count as sent, or the desktop app would upload them again.
+    output_ids = requested or sorted({*records, *deleted})
     storage_root = Path(settings.STORAGE_ROOT)
 
     statuses: list[PhotoUploadStatusOut] = []
@@ -1564,9 +1574,9 @@ def get_photo_upload_status(
         statuses.append(
             PhotoUploadStatusOut(
                 photo_id=photo_id,
-                record_exists=photo is not None,
-                proof_file_exists=(storage_root / proof_rel).exists(),
-                original_file_exists=(storage_root / original_rel).exists(),
+                record_exists=photo is not None or photo_id in deleted,
+                proof_file_exists=photo_id in deleted or (storage_root / proof_rel).exists(),
+                original_file_exists=photo_id in deleted or (storage_root / original_rel).exists(),
                 state=photo.state.value if photo is not None and photo.state else None,
             )
         )
@@ -1904,6 +1914,7 @@ def ingest_photos(event_id: int, db: Session = Depends(get_db)) -> IngestResult:
 
     ingested = 0
     skipped = 0
+    deleted = _deleted_photo_ids(event_id, db)
 
     for filepath in sorted(proofs_dir.glob("*.jpg")):
         photo_id = filepath.stem
@@ -1914,6 +1925,9 @@ def ingest_photos(event_id: int, db: Session = Depends(get_db)) -> IngestResult:
                 width, height = _extract_image_dimensions(filepath)
                 existing.preview_width = width
                 existing.preview_height = height
+            skipped += 1
+            continue
+        if photo_id in deleted:
             skipped += 1
             continue
 
@@ -1957,6 +1971,7 @@ def upload_bib_tags(
         raise HTTPException(404, "Event not found")
 
     added = 0
+    deleted_photo_ids: set[str] = set()
     # Bibs corrected by hand must survive a repeat automatic upload.
     edited = {row[0] for row in db.query(Photo.id).filter(
         Photo.event_id == event_id, Photo.bibs_edited.is_(True))}
@@ -1973,7 +1988,8 @@ def upload_bib_tags(
                 .all()
             )
         }
-        missing_photo_ids = sorted(requested_photo_ids - valid_photo_ids)
+        deleted_photo_ids = (_deleted_photo_ids(event_id, db) & requested_photo_ids) - valid_photo_ids
+        missing_photo_ids = sorted(requested_photo_ids - valid_photo_ids - deleted_photo_ids)
         if missing_photo_ids:
             preview = ", ".join(missing_photo_ids[:5])
             suffix = "" if len(missing_photo_ids) <= 5 else ", ..."
@@ -1995,7 +2011,7 @@ def upload_bib_tags(
 
     for entry in req.tags:
         bib_value = entry.bib.strip()
-        if not bib_value or entry.photo_id in edited:
+        if not bib_value or entry.photo_id in edited or entry.photo_id in deleted_photo_ids:
             continue
 
         exists = (
@@ -2019,7 +2035,7 @@ def upload_bib_tags(
             added += 1
 
     db.commit()
-    return BibTagsResult(added=added)
+    return BibTagsResult(added=added, skipped_deleted=len(deleted_photo_ids))
 
 
 @router.post(
@@ -2060,6 +2076,9 @@ def upload_photo(
             detail=f"photo_id '{photo_id}' already belongs to a different event.",
         )
     created = existing is None
+    if created and db.get(DeletedPhoto, (event_id, photo_id)) is not None:
+        # Accept and discard, so a batch upload carries on without this photo.
+        return PhotoUploadResult(photo_id=photo_id, kind=kind, size_bytes=file.size or 0, created=False)
 
     storage_root = Path(settings.STORAGE_ROOT)
     dest_dir = storage_root / f"{kind}s" / event.slug
@@ -2427,6 +2446,40 @@ def reset_delivery(
 
     item_count = db.query(OrderItem).filter(OrderItem.order_id == order_id).count()
 
+    return _to_admin_order_out(order, item_count, delivery)
+
+
+@router.post(
+    "/orders/{order_id}/release",
+    response_model=AdminOrderOut,
+    dependencies=[Depends(require_admin)],
+)
+def release_order_after_refund(order_id: int, db: Session = Depends(get_db)) -> AdminOrderOut:
+    """Send a waiting order that automatic release skips because of a refund."""
+    order = db.query(Order).filter(Order.id == order_id).with_for_update().first()
+    if not order:
+        raise HTTPException(404, "Order not found")
+    if not order.originals_waiting_since:
+        raise HTTPException(409, "This order is not waiting for photos")
+    if not exclusion(order, db):
+        raise HTTPException(409, "This order has no refund. It is sent automatically once its photos are uploaded")
+    released, communication_id = release_refunded_order(order, db)
+    if not released:
+        raise HTTPException(409, "Order access is unavailable; review the order")
+    record_order_activity(
+        db,
+        order_id=order_id,
+        action="ORDER_RELEASED",
+        message="Order released by admin after a refund",
+        actor="admin",
+    )
+    db.commit()
+    if communication_id:
+        enqueue_communication_after_commit(
+            db, communication_id=communication_id, order_id=order_id, actor="admin",
+        )
+    item_count = db.query(OrderItem).filter(OrderItem.order_id == order_id).count()
+    delivery = db.query(Delivery).filter(Delivery.order_id == order_id).first()
     return _to_admin_order_out(order, item_count, delivery)
 
 

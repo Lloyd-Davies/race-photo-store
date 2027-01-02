@@ -137,7 +137,7 @@ def test_bib_correction_survives_automatic_upload(admin_client, db_session, test
 
     again = admin_client.post(f"{_base(test_event)}/tags/bibs", json={
         "replace": True, "tags": [{"photo_id": "photo-001", "bib": "17"}, {"photo_id": "photo-002", "bib": "99"}]})
-    assert again.json() == {"added": 1}
+    assert again.json() == {"added": 1, "skipped_deleted": 0}
     assert tags("photo-001") == ["71", "8"] and tags("photo-002") == ["99"]
 
 
@@ -181,3 +181,59 @@ def test_selection_from_another_event_is_rejected(admin_client, db_session, test
     for path, body in [("gallery/delete", {}), ("gallery/visibility", {"hidden": True})]:
         response = admin_client.post(f"{_base(other)}/{path}", json={"photo_ids": ["photo-001"], **body})
         assert response.status_code == 404
+
+
+def test_deleted_photo_is_not_brought_back_by_the_desktop_app(admin_client, db_session, test_event, test_photos):
+    from pathlib import Path
+    from photostore.config import settings
+    base = _base(test_event)
+    preview = Path(settings.STORAGE_ROOT, "proofs", test_event.slug, "photo-002.jpg")
+
+    def upload():
+        return admin_client.post(f"{base}/photos", data={"photo_id": "photo-002", "kind": "proof"},
+                                 files={"file": ("photo-002.jpg", b"AGAIN", "image/jpeg")})
+
+    admin_client.post(f"{base}/gallery/delete", json={"photo_ids": ["photo-002"]})
+    assert admin_client.get(f"{base}/gallery").json()["deleted_count"] == 1
+
+    # Each check the app makes reports the photo as done, so it is never queued.
+    assert "photo-002" in admin_client.get(f"{base}/photo_ids").json()["photo_ids"]
+    rows = {row["photo_id"]: row for row in admin_client.get(f"{base}/photos/upload_status").json()["photos"]}
+    assert rows["photo-002"]["record_exists"] is True
+    check = {"photo_id": "photo-002", "kind": "proof", "expected_size": 5, "expected_sha256": "0" * 64}
+    assert admin_client.post(f"{base}/photos/verify", json=check).json()["status"] == "matching"
+    assert admin_client.post(f"{base}/photos/verify", json={**check, "photo_id": "never-seen"}).json()["status"] == "missing"
+
+    # An upload that is sent anyway is accepted but not kept, and nor is a folder scan.
+    response = upload()
+    assert response.status_code == 200 and response.json()["created"] is False
+    assert not preview.exists()
+    preview.write_bytes(b"AGAIN")
+    assert admin_client.post(f"{base}/ingest").json()["ingested"] == 0
+    assert db_session.get(Photo, "photo-002") is None
+
+    assert admin_client.post(f"{base}/gallery/allow-deleted").json() == {"allowed": 1}
+    assert upload().json()["created"] is True
+
+
+def test_deleted_photo_does_not_block_bib_upload(admin_client, db_session, test_event, test_photos):
+    base = _base(test_event)
+    admin_client.post(f"{base}/gallery/delete", json={"photo_ids": ["photo-002"]})
+    tags = [{"photo_id": "photo-001", "bib": "17"}, {"photo_id": "photo-002", "bib": "99"}]
+    assert admin_client.post(f"{base}/tags/bibs", json={"tags": tags}).json() == {"added": 1, "skipped_deleted": 1}
+    unknown = admin_client.post(f"{base}/tags/bibs", json={"tags": [{"photo_id": "never-seen", "bib": "1"}]})
+    assert unknown.status_code == 400
+
+
+def test_event_with_deleted_photos_can_be_removed(admin_client, db_session, test_event, test_photos):
+    admin_client.post(f"{_base(test_event)}/gallery/delete", json={"photo_ids": ["photo-002"]})
+    assert admin_client.delete(f"/api/admin/events/{test_event.id}").status_code == 200
+
+
+def test_public_previews_leave_caches_within_an_hour(admin_client, test_event, test_photos):
+    from pathlib import Path
+    response = admin_client.get(f"/proofs/{test_event.slug}/photo-001.jpg")
+    assert response.headers["cache-control"] == "public, max-age=3600"
+    config = Path(__file__).parents[2] / "nginx/nginx.conf"
+    block = config.read_text(encoding="utf-8").split("location ^~ /_internal_proofs/")[1].split("}")[0]
+    assert '"public, max-age=3600"' in block

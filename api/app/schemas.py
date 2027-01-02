@@ -240,6 +240,7 @@ class BibTagsRequest(BaseModel):
 
 class BibTagsResult(BaseModel):
     added: int
+    skipped_deleted: int = 0
 
 
 class PhotoUploadResult(BaseModel):
@@ -337,6 +338,7 @@ class AdminOrderOut(BaseModel):
     zip_expires_at: Optional[datetime] = None
     zip_error: Optional[str] = None
     originals_waiting_since: Optional[datetime] = None
+    refund_hold: bool = False
 
 
 class AdminOrderListOut(BaseModel):
@@ -627,6 +629,7 @@ class AdminGalleryOut(BaseModel):
     page: int
     pages: int
     hidden_count: int
+    deleted_count: int
 
 
 class PhotoSelectionRequest(BaseModel):

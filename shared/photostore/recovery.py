@@ -9,11 +9,12 @@ def now():
     return datetime.now(timezone.utc)
 
 
-def exclusion(order, db):
+def exclusion(order, db, *, allow_refund=False):
     db.flush()  # Include refund activity captured in this same transaction.
     if order.status == OrderStatus.EXPIRED:
         return "Order access expired"
-    if order.stripe_amount_refunded_pence or db.query(OrderRefund.id).filter_by(order_id=order.id).first():
+    if not allow_refund and (order.stripe_amount_refunded_pence
+                             or db.query(OrderRefund.id).filter_by(order_id=order.id).first()):
         return "Refund activity requires review"
     if order.paid_at and not order.items:
         return "Purchased photo records unavailable; review the order"

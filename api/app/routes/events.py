@@ -27,7 +27,10 @@ router = APIRouter(prefix="/api", tags=["events"])
 public_router = APIRouter(tags=["events"])
 logger = logging.getLogger(__name__)
 
-PUBLIC_PROOF_CACHE_CONTROL = "public, max-age=2592000, immutable"
+# Short, so a hidden or deleted photo also leaves browser and CDN caches.
+# Keep in step with /_internal_proofs/ in nginx.conf.
+PUBLIC_PROOF_CACHE_CONTROL = "public, max-age=3600"
+PUBLIC_COVER_CACHE_CONTROL = "public, max-age=2592000, immutable"
 LEGACY_PROOF_CACHE_CONTROL = "no-store"
 
 
@@ -179,7 +182,7 @@ def _event_cover_response(event: Event, private: bool = False) -> Response:
         headers={
             "X-Accel-Redirect": f"/_internal_covers/{cover_rel.as_posix()}",
             "Content-Type": "image/jpeg",
-            "Cache-Control": PUBLIC_PROOF_CACHE_CONTROL,
+            "Cache-Control": PUBLIC_COVER_CACHE_CONTROL,
         },
     )
 

@@ -39,11 +39,16 @@ def server_file_sizes(kind: str, slug: str) -> dict[str, int]:
     """Map storage keys to sizes for one event folder, without a stat per photo row."""
     try:
         with os.scandir(Path(settings.STORAGE_ROOT) / kind / slug) as entries:
-            return {
-                f"{kind}/{slug}/{entry.name}": entry.stat().st_size
-                for entry in entries
-                if entry.is_file()
-            }
+            sizes = {}
+            for entry in entries:
+                if entry.name.endswith(".tmp"):
+                    continue  # An upload still being written.
+                try:
+                    if entry.is_file():
+                        sizes[f"{kind}/{slug}/{entry.name}"] = entry.stat().st_size
+                except FileNotFoundError:
+                    continue  # Removed while the folder was being read.
+            return sizes
     except FileNotFoundError:
         return {}
 

@@ -1,10 +1,12 @@
 """Per-photo admin work: hide, delete and correct bib numbers."""
 import logging
 import math
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.deps import get_db, require_admin
@@ -21,6 +23,7 @@ from app.schemas import (
 from photostore.models import (
     AssetMigrationStatus,
     AssetType,
+    DeletedPhoto,
     Event,
     EventAssetMigration,
     OrderItem,
@@ -111,6 +114,8 @@ def list_gallery(
         pages=max(1, math.ceil(total / page_size)),
         hidden_count=db.query(func.count(Photo.id)).filter(
             Photo.event_id == event_id, Photo.is_hidden.is_(True)).scalar(),
+        deleted_count=db.query(func.count(DeletedPhoto.photo_id)).filter(
+            DeletedPhoto.event_id == event_id).scalar(),
     )
 
 
@@ -183,6 +188,11 @@ def delete_photos(event_id: int, req: PhotoSelectionRequest,
     local_keys = [key for photo in doomed for key in (photo.proof_path, photo.original_path)]
     db.query(PhotoTag).filter(PhotoTag.photo_id.in_(deleted)).delete(synchronize_session=False)
     db.query(Photo).filter(Photo.id.in_(deleted)).delete(synchronize_session=False)
+    if deleted:
+        now = datetime.now(timezone.utc)
+        db.execute(insert(DeletedPhoto).values([
+            {"event_id": event_id, "photo_id": photo_id, "deleted_at": now} for photo_id in deleted
+        ]).on_conflict_do_nothing())
     db.commit()
 
     local = LocalStorageBackend()
@@ -192,3 +202,12 @@ def delete_photos(event_id: int, req: PhotoSelectionRequest,
         except OSError as exc:
             logger.warning("photo_delete_local_failed error_type=%s", type(exc).__name__)
     return DeletePhotosOut(deleted=deleted, kept_with_orders=sorted(ordered))
+
+
+@router.post("/gallery/allow-deleted")
+def allow_deleted_photos(event_id: int, db: Session = Depends(get_db)) -> dict[str, int]:
+    """Forget which photos were deleted, so the desktop app can upload them again."""
+    _event(event_id, db)
+    allowed = db.query(DeletedPhoto).filter(DeletedPhoto.event_id == event_id).delete(synchronize_session=False)
+    db.commit()
+    return {"allowed": allowed}

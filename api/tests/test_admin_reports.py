@@ -199,3 +199,113 @@ def test_stalled_copy_can_be_restarted(admin_client, db_session, test_event, tes
     row.heartbeat_at = datetime.now(timezone.utc) - timedelta(hours=1)
     db_session.flush()
     assert admin_client.post(url).status_code == 200
+
+
+def test_order_waits_when_a_ready_photo_has_lost_its_file(db_session, test_photos):
+    from photostore.fulfillment import mark_order_ready
+    _remove_original(test_photos[0])
+    test_photos[0].state = PhotoState.READY
+    order = _order(db_session, "lost", test_photos)
+    mark_order_ready(order, db_session)
+    assert order.status == OrderStatus.PAID and order.originals_waiting_since
+
+
+@pytest.mark.parametrize("state, missing", [(PhotoState.READY, 0), (PhotoState.MISSING, 1)])
+def test_storage_outage_does_not_count_a_ready_photo_as_lost(db_session, test_photos, monkeypatch, state, missing):
+    from photostore import fulfillment
+
+    class Unreachable:
+        is_local = False
+
+        def exists(self, key):
+            raise ConnectionError
+
+    monkeypatch.setattr(fulfillment, "get_original_storage_backend", Unreachable)
+    _remove_original(test_photos[0])
+    test_photos[0].state = state
+    order = _order(db_session, "outage", test_photos)
+    assert fulfillment.missing_original_count(order.id, db_session) == missing
+
+
+def test_part_refunded_waiting_order_is_listed_and_can_be_released(
+    admin_client, db_session, test_photos, mock_celery_send_task, monkeypatch
+):
+    from photostore.config import settings
+    from photostore.fulfillment import mark_order_ready
+    _remove_original(test_photos[0])
+    order = _order(db_session, "part-refund", test_photos, stripe_amount_paid_pence=1500)
+    mark_order_ready(order, db_session)
+    url = f"/api/admin/orders/{order.id}/release"
+    assert admin_client.post(url).status_code == 409  # Nothing refunded, so it is sent automatically.
+
+    order.stripe_amount_refunded_pence = 500
+    db_session.flush()
+    issue = next(i for i in admin_client.get("/api/admin/attention").json()["issues"] if i["kind"] == "waiting")
+    assert issue["order_id"] == order.id and "refund" in issue["title"]
+
+    assert admin_client.get(f"/api/admin/orders/{order.id}").json()["refund_hold"] is True
+
+    monkeypatch.setattr(settings, "EMAIL_ENABLED", True)
+    released = admin_client.post(url)
+    assert released.status_code == 200 and released.json()["status"] == "READY"
+    assert released.json()["originals_waiting_since"] is None
+    email = db_session.query(Communication).filter_by(order_id=order.id, kind=CommunicationKind.DOWNLOAD_READY).one()
+    assert email.metadata_json == {"refund_approved": True}
+    assert "waiting" not in _kinds(admin_client)
+    assert admin_client.post(url).status_code == 409
+
+
+def test_fully_refunded_waiting_order_is_not_a_problem(admin_client, db_session, test_photos):
+    from photostore.fulfillment import mark_order_ready
+    _remove_original(test_photos[0])
+    order = _order(db_session, "full-refund", test_photos, stripe_amount_paid_pence=1500)
+    mark_order_ready(order, db_session)
+    order.stripe_amount_refunded_pence = 1500
+    db_session.flush()
+    assert "waiting" not in _kinds(admin_client)
+
+
+def test_attention_lists_locked_out_customers_and_stuck_payments(admin_client, db_session, test_event, test_photos):
+    now = datetime.now(timezone.utc)
+    locked = _order(db_session, "locked", test_photos[:1], OrderStatus.READY, paid_at=now)
+    delivery = Delivery(order_id=locked.id, token="locked-token", event_slug=test_event.slug,
+                        expires_at=now + timedelta(days=5), max_downloads=5, download_count=5)
+    db_session.add(delivery)
+    stuck = _order(db_session, "stuck", test_photos[:1], created_at=now - timedelta(days=2))
+    _order(db_session, "recent", test_photos[:1])
+    db_session.flush()
+    issues = admin_client.get("/api/admin/attention").json()["issues"]
+    assert {(i["kind"], i["order_id"]) for i in issues} == {("limit", locked.id), ("payment", stuck.id)}
+    delivery.expires_at = now - timedelta(days=1)  # An ended access period is expected.
+    db_session.flush()
+    assert _kinds(admin_client) == ["payment"]
+
+
+def test_file_sizes_survive_an_upload_finishing_mid_scan(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from photostore import storage
+    from photostore.config import settings
+    monkeypatch.setattr(settings, "STORAGE_ROOT", str(tmp_path))
+    assert storage.server_file_sizes("proofs", "race") == {}
+    folder = tmp_path / "proofs" / "race"
+    folder.mkdir(parents=True)
+    (folder / "a.jpg").write_bytes(b"four")
+    (folder / "b.tmp").write_bytes(b"partial")
+
+    def gone():
+        raise FileNotFoundError
+
+    scandir = storage.os.scandir
+
+    class Scan:
+        def __init__(self, path):
+            self.entries = [SimpleNamespace(name="gone.jpg", is_file=lambda: True, stat=gone), *scandir(path)]
+
+        def __enter__(self):
+            return iter(self.entries)
+
+        def __exit__(self, *exc):
+            return None
+
+    monkeypatch.setattr(storage.os, "scandir", Scan)
+    assert storage.server_file_sizes("proofs", "race") == {"proofs/race/a.jpg": 4}
