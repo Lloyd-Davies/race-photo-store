@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { apiBlob } from '../../api/client'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, UploadCloud, CalendarDays, ImageIcon, MapPin, Pencil, Trash2 } from 'lucide-react'
@@ -57,6 +58,24 @@ function slugify(v: string) {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
+}
+
+function AdminCover({ url }: { url: string }) {
+  const [src, setSrc] = useState<string>()
+  useEffect(() => {
+    let active = true
+    let objectUrl: string | undefined
+    apiBlob(url.replace(/^\/api\//, '/')).then(blob => {
+      if (!active) return
+      objectUrl = URL.createObjectURL(blob)
+      setSrc(objectUrl)
+    }).catch(() => { if (active) setSrc(undefined) })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [url])
+  return src ? <img src={src} alt="" className="h-full w-full object-cover" /> : null
 }
 
 export default function AdminEvents() {
@@ -488,11 +507,7 @@ export default function AdminEvents() {
                       <div className="flex min-w-0 flex-col gap-3 md:flex-row">
                         <div className="relative aspect-[16/9] w-full min-w-0 overflow-hidden rounded border border-surface-700 bg-surface-900 md:w-56 md:shrink-0">
                           {event.cover_url ? (
-                            <img
-                              src={event.cover_url}
-                              alt=""
-                              className="h-full w-full object-cover"
-                            />
+                            <AdminCover key={event.cover_url} url={event.cover_url} />
                           ) : (
                             <span className="flex h-full w-full items-center justify-center text-content-muted">
                               <ImageIcon size={24} />
