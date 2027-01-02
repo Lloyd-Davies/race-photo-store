@@ -618,6 +618,7 @@ class AdminGalleryPhotoOut(BaseModel):
     preview_width: Optional[int] = None
     preview_height: Optional[int] = None
     is_hidden: bool
+    hidden_until_original: bool = False
     has_original: bool
     has_orders: bool
     bibs: list[str]

@@ -80,7 +80,7 @@ function PhotoDialog({ photo, busy, error, onClose, onPrevious, onNext, onSaveBi
               ? `Taken ${new Date(photo.captured_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Europe/London' })}`
               : 'No capture time'}</p>
             {!photo.has_original && <p className="text-amber-800 dark:text-amber-400">Full-size photo not uploaded</p>}
-            <p>{photo.is_hidden ? 'Hidden from the gallery' : 'Shown in the gallery'}</p>
+            <p>{photo.hidden_until_original ? 'Hidden until its full-size file is uploaded, because a deleted photo had this number' : photo.is_hidden ? 'Hidden from the gallery' : 'Shown in the gallery'}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => onHide(!photo.is_hidden)}>

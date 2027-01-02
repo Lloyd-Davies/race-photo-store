@@ -152,6 +152,9 @@ class Photo(Base):
     preview_width = Column(Integer)
     preview_height = Column(Integer)
     is_hidden = Column(Boolean, nullable=False, default=False, server_default=false())
+    # Set for a preview that reuses a deleted photo's number, until its original
+    # shows whether it is the deleted picture with a new watermark.
+    hidden_until_original = Column(Boolean, nullable=False, default=False, server_default=false())
     # Hand-corrected bibs survive later automatic tag uploads.
     bibs_edited = Column(Boolean, nullable=False, default=False, server_default=false())
 
@@ -160,12 +163,18 @@ class Photo(Base):
 
 
 class DeletedPhoto(Base):
-    """A photo the operator deleted, so the desktop app does not upload it again."""
+    """A picture the operator deleted, recognised by content when it is sent again.
+
+    photo_id is only the number it had: the desktop app can reuse it for another picture.
+    """
 
     __tablename__ = "deleted_photos"
 
-    event_id = Column(Integer, ForeignKey("events.id", ondelete="CASCADE"), primary_key=True)
-    photo_id = Column(String, primary_key=True)
+    id = Column(Integer, primary_key=True)
+    event_id = Column(Integer, ForeignKey("events.id", ondelete="CASCADE"), nullable=False, index=True)
+    photo_id = Column(String, nullable=False)
+    proof_sha256 = Column(String(64))
+    original_sha256 = Column(String(64))
     deleted_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 

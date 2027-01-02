@@ -1,4 +1,4 @@
-"""Remember deleted photos so later uploads do not bring them back.
+"""Remember deleted photos by content so later uploads do not bring them back.
 
 Revision ID: 0014
 Revises: 0013
@@ -15,11 +15,18 @@ depends_on = None
 def upgrade():
     op.create_table(
         "deleted_photos",
-        sa.Column("event_id", sa.Integer(), sa.ForeignKey("events.id", ondelete="CASCADE"), primary_key=True),
-        sa.Column("photo_id", sa.String(), primary_key=True),
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("event_id", sa.Integer(), sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("photo_id", sa.String(), nullable=False),
+        sa.Column("proof_sha256", sa.String(64)),
+        sa.Column("original_sha256", sa.String(64)),
         sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=False),
     )
+    op.create_index("ix_deleted_photos_event_id", "deleted_photos", ["event_id"])
+    op.add_column("photos", sa.Column(
+        "hidden_until_original", sa.Boolean(), nullable=False, server_default=sa.false()))
 
 
 def downgrade():
+    op.drop_column("photos", "hidden_until_original")
     op.drop_table("deleted_photos")

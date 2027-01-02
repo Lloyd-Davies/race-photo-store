@@ -67,6 +67,7 @@ class StorageBackend(Protocol):
     def local_path(self, key: str) -> Path: ...
     def exists(self, key: str) -> bool: ...
     def fingerprint(self, key: str) -> tuple[int, str]: ...
+    def checksum(self, key: str) -> str: ...
     def download_to_file(self, key: str, destination: str | Path) -> None: ...
     def upload_file(
         self,
@@ -114,6 +115,9 @@ class LocalStorageBackend:
     def fingerprint(self, key: str) -> tuple[int, str]:
         with self.local_path(key).open('rb') as stream:
             return fingerprint_stream(stream)
+
+    def checksum(self, key: str) -> str:
+        return self.fingerprint(key)[1]
 
     def download_to_file(self, key: str, destination: str | Path) -> None:
         shutil.copy2(self.local_path(key), destination)
@@ -231,6 +235,17 @@ class R2StorageBackend:
             return fingerprint_stream(body)
         finally:
             body.close()
+
+    def checksum(self, key: str) -> str:
+        """The checksum recorded at upload, or a full read when there is none."""
+        try:
+            head = self.client.head_object(Bucket=self.bucket, Key=normalize_storage_key(key))
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            if code in {"404", "NoSuchKey", "NotFound"}:
+                raise FileNotFoundError(key) from exc
+            raise
+        return (head.get("Metadata") or {}).get("sha256") or self.fingerprint(key)[1]
 
     def upload_file(
         self,

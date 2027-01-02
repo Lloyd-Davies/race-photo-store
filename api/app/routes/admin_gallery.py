@@ -1,16 +1,13 @@
 """Per-photo admin work: hide, delete and correct bib numbers."""
-import logging
 import math
-from datetime import datetime, timezone
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.deps import get_db, require_admin
 from app.event_access import create_admin_preview_token
+from app.photo_identity import remove_photos
 from app.routes.events import gallery_order, photos_with_bib
 from app.schemas import (
     AdminGalleryOut,
@@ -21,26 +18,16 @@ from app.schemas import (
     PhotoVisibilityRequest,
 )
 from photostore.models import (
-    AssetMigrationStatus,
-    AssetType,
     DeletedPhoto,
     Event,
-    EventAssetMigration,
     OrderItem,
     Photo,
     PhotoState,
     PhotoTag,
 )
-from photostore.storage import (
-    LocalStorageBackend,
-    R2StorageBackend,
-    get_original_storage_backend_name,
-    get_proof_storage_backend_name,
-)
 
 router = APIRouter(prefix="/api/admin/events/{event_id}", tags=["admin"],
                    dependencies=[Depends(require_admin)])
-logger = logging.getLogger(__name__)
 
 
 def _event(event_id: int, db: Session) -> Event:
@@ -76,12 +63,19 @@ def _photos_out(photos: list[Photo], event: Event, db: Session) -> list[AdminGal
             preview_width=photo.preview_width,
             preview_height=photo.preview_height,
             is_hidden=photo.is_hidden,
+            hidden_until_original=photo.hidden_until_original,
             has_original=photo.state != PhotoState.MISSING,
             has_orders=photo.id in ordered,
             bibs=bibs[photo.id],
         )
         for photo in photos
     ]
+
+
+def _deleted_count(event_id: int, db: Session) -> int:
+    """Pictures, not numbers: one picture can be remembered under several."""
+    picture = func.coalesce(DeletedPhoto.original_sha256, DeletedPhoto.proof_sha256, DeletedPhoto.photo_id)
+    return db.query(func.count(picture.distinct())).filter(DeletedPhoto.event_id == event_id).scalar()
 
 
 @router.get("/gallery", response_model=AdminGalleryOut)
@@ -114,8 +108,7 @@ def list_gallery(
         pages=max(1, math.ceil(total / page_size)),
         hidden_count=db.query(func.count(Photo.id)).filter(
             Photo.event_id == event_id, Photo.is_hidden.is_(True)).scalar(),
-        deleted_count=db.query(func.count(DeletedPhoto.photo_id)).filter(
-            DeletedPhoto.event_id == event_id).scalar(),
+        deleted_count=_deleted_count(event_id, db),
     )
 
 
@@ -126,6 +119,7 @@ def set_photo_visibility(event_id: int, req: PhotoVisibilityRequest,
     photos = _selected_photos(event_id, req.photo_ids, db)
     for photo in photos:
         photo.is_hidden = req.hidden
+        photo.hidden_until_original = False
     db.commit()
     return _photos_out(photos, event, db)
 
@@ -162,45 +156,8 @@ def delete_photos(event_id: int, req: PhotoSelectionRequest,
         OrderItem.photo_id.in_([photo.id for photo in photos])).distinct()}
     doomed = [photo for photo in photos if photo.id not in ordered]
 
-    migrations = {row.asset_type: row.status for row in db.query(EventAssetMigration).filter(
-        EventAssetMigration.event_id == event_id)}
-    remote_keys = []
-    for asset_type, backend, attribute in (
-        (AssetType.PROOFS, get_proof_storage_backend_name(), "proof_path"),
-        (AssetType.ORIGINALS, get_original_storage_backend_name(), "original_path"),
-    ):
-        status = migrations.get(asset_type, AssetMigrationStatus.NOT_STARTED)
-        if status in {AssetMigrationStatus.QUEUED, AssetMigrationStatus.RUNNING}:
-            raise HTTPException(409, "Wait for the cloud copy to finish before deleting photos")
-        if backend != "local" or status != AssetMigrationStatus.NOT_STARTED:
-            remote_keys += [getattr(photo, attribute) for photo in doomed]
-    if remote_keys:
-        try:
-            remote = R2StorageBackend()
-            for key in remote_keys:
-                remote.delete(key)
-        except Exception as exc:
-            logger.warning("photo_delete_remote_failed error_type=%s", type(exc).__name__)
-            raise HTTPException(503, "Could not delete the cloud copies. Nothing was removed from the store; "
-                                     "try again.") from None
-
     deleted = [photo.id for photo in doomed]
-    local_keys = [key for photo in doomed for key in (photo.proof_path, photo.original_path)]
-    db.query(PhotoTag).filter(PhotoTag.photo_id.in_(deleted)).delete(synchronize_session=False)
-    db.query(Photo).filter(Photo.id.in_(deleted)).delete(synchronize_session=False)
-    if deleted:
-        now = datetime.now(timezone.utc)
-        db.execute(insert(DeletedPhoto).values([
-            {"event_id": event_id, "photo_id": photo_id, "deleted_at": now} for photo_id in deleted
-        ]).on_conflict_do_nothing())
-    db.commit()
-
-    local = LocalStorageBackend()
-    for key in local_keys:
-        try:
-            local.delete(key)
-        except OSError as exc:
-            logger.warning("photo_delete_local_failed error_type=%s", type(exc).__name__)
+    remove_photos(event_id, doomed, db)
     return DeletePhotosOut(deleted=deleted, kept_with_orders=sorted(ordered))
 
 
@@ -208,6 +165,9 @@ def delete_photos(event_id: int, req: PhotoSelectionRequest,
 def allow_deleted_photos(event_id: int, db: Session = Depends(get_db)) -> dict[str, int]:
     """Forget which photos were deleted, so the desktop app can upload them again."""
     _event(event_id, db)
-    allowed = db.query(DeletedPhoto).filter(DeletedPhoto.event_id == event_id).delete(synchronize_session=False)
+    allowed = _deleted_count(event_id, db)
+    db.query(DeletedPhoto).filter(DeletedPhoto.event_id == event_id).delete(synchronize_session=False)
+    db.query(Photo).filter(Photo.event_id == event_id, Photo.hidden_until_original.is_(True)).update(
+        {Photo.is_hidden: False, Photo.hidden_until_original: False}, synchronize_session=False)
     db.commit()
     return {"allowed": allowed}

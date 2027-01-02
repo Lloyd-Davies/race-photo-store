@@ -7,6 +7,7 @@ export interface GalleryPhoto {
   preview_width?: number | null
   preview_height?: number | null
   is_hidden: boolean
+  hidden_until_original?: boolean
   has_original: boolean
   has_orders: boolean
   bibs: string[]

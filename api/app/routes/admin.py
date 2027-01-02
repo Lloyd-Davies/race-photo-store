@@ -22,6 +22,9 @@ from app.communication_queue import enqueue_communication_after_commit
 from app.admin_session import create_admin_session_tokens, verify_admin_session_token
 from app.deps import get_db, require_admin
 from app.event_access import hash_event_password
+from app.photo_identity import (
+    deleted_photo_ids, discard_upload, file_checksum, is_deleted_content, remove_photos,
+)
 from app.rate_limit import enforce_rate_limit
 from app.schemas import (
     AdminCheckoutSettingsUpdate,
@@ -84,7 +87,7 @@ from photostore.models import (
     AssetMigrationStatus,
     AssetType,
     Cart, Communication, CommunicationKind, CommunicationStatus,
-    DeletedPhoto, Delivery, DeliveryZipStatus, Event, EventAssetMigration, EventStatus,
+    Delivery, DeliveryZipStatus, Event, EventAssetMigration, EventStatus,
     Order, OrderItem, OrderStatus,
     OrderActivity, OrderDiscount, OrderRefund, Photo, PhotoState, PhotoTag, StripeEvent,
 )
@@ -1476,10 +1479,6 @@ def update_checkout_settings(
     return get_admin_settings(db)
 
 
-def _deleted_photo_ids(event_id: int, db: Session) -> set[str]:
-    return {row[0] for row in db.query(DeletedPhoto.photo_id).filter(DeletedPhoto.event_id == event_id)}
-
-
 @router.get(
     "/events/{event_id}/photo_ids",
     response_model=PhotoIdsOut,
@@ -1488,13 +1487,14 @@ def _deleted_photo_ids(event_id: int, db: Session) -> set[str]:
 def get_photo_ids(event_id: int, db: Session = Depends(get_db)) -> PhotoIdsOut:
     """Return all photo_id stems the desktop app should treat as already sent.
 
-    Includes photos the operator deleted, which must not be uploaded again.
+    Includes the numbers of deleted photos. Whether such a number now holds a
+    different picture is decided by checksum, when it is verified or uploaded.
     """
     event = db.query(Event).filter(Event.id == event_id).first()
     if not event:
         raise HTTPException(404, "Event not found")
     ids = [row[0] for row in db.query(Photo.id).filter(Photo.event_id == event_id).all()]
-    return PhotoIdsOut(photo_ids=[*ids, *sorted(_deleted_photo_ids(event_id, db) - set(ids))])
+    return PhotoIdsOut(photo_ids=[*ids, *sorted(deleted_photo_ids(event_id, db) - set(ids))])
 
 
 @router.post('/events/{event_id}/photos/verify', response_model=PhotoVerificationResult,
@@ -1506,9 +1506,13 @@ def verify_photo(event_id: int, payload: PhotoVerificationRequest,
     photo = db.query(Photo).filter(Photo.id == payload.photo_id, Photo.event_id == event_id).first()
     if photo is None:
         # Nothing is left to do for a deleted photo, which the app knows as "matching".
-        deleted = db.get(DeletedPhoto, (event_id, payload.photo_id)) is not None
+        deleted = is_deleted_content(event_id, payload.kind, payload.expected_sha256, db)
         return PhotoVerificationResult(status='matching' if deleted else 'missing')
     if payload.kind == 'original' and photo.state != PhotoState.READY:
+        if photo.hidden_until_original and is_deleted_content(event_id, 'original', payload.expected_sha256, db):
+            # Its preview was remade, but this is the deleted picture after all.
+            remove_photos(event_id, [photo], db, original_sha256=payload.expected_sha256.lower())
+            return PhotoVerificationResult(status='matching')
         return PhotoVerificationResult(status='missing')
     key = photo.proof_path if payload.kind == 'proof' else photo.original_path
     try:
@@ -1555,8 +1559,8 @@ def get_photo_upload_status(
     if requested:
         query = query.filter(Photo.id.in_(requested))
     records = {photo.id: photo for photo in query.all()}
-    deleted = _deleted_photo_ids(event_id, db) - set(records)
-    # Deleted photos count as sent, or the desktop app would upload them again.
+    deleted = deleted_photo_ids(event_id, db) - set(records)
+    # Listed as present so the desktop app compares checksums instead of sending them.
     output_ids = requested or sorted({*records, *deleted})
     storage_root = Path(settings.STORAGE_ROOT)
 
@@ -1914,7 +1918,7 @@ def ingest_photos(event_id: int, db: Session = Depends(get_db)) -> IngestResult:
 
     ingested = 0
     skipped = 0
-    deleted = _deleted_photo_ids(event_id, db)
+    deleted = deleted_photo_ids(event_id, db)
 
     for filepath in sorted(proofs_dir.glob("*.jpg")):
         photo_id = filepath.stem
@@ -1927,11 +1931,14 @@ def ingest_photos(event_id: int, db: Session = Depends(get_db)) -> IngestResult:
                 existing.preview_height = height
             skipped += 1
             continue
-        if photo_id in deleted:
+        original = storage_root / "originals" / event.slug / f"{photo_id}.jpg"
+        if deleted and (
+            is_deleted_content(event_id, "proof", file_checksum(filepath), db)
+            or (original.exists() and is_deleted_content(event_id, "original", file_checksum(original), db))
+        ):
             skipped += 1
             continue
 
-        original = storage_root / "originals" / event.slug / f"{photo_id}.jpg"
         state = PhotoState.READY if original.exists() else PhotoState.MISSING
         captured_at = _extract_captured_at(original)
         if captured_at is None:
@@ -1948,6 +1955,8 @@ def ingest_photos(event_id: int, db: Session = Depends(get_db)) -> IngestResult:
                 state=state,
                 preview_width=preview_width,
                 preview_height=preview_height,
+                is_hidden=photo_id in deleted and state == PhotoState.MISSING,
+                hidden_until_original=photo_id in deleted and state == PhotoState.MISSING,
             )
         )
         ingested += 1
@@ -1971,7 +1980,7 @@ def upload_bib_tags(
         raise HTTPException(404, "Event not found")
 
     added = 0
-    deleted_photo_ids: set[str] = set()
+    skipped_ids: set[str] = set()
     # Bibs corrected by hand must survive a repeat automatic upload.
     edited = {row[0] for row in db.query(Photo.id).filter(
         Photo.event_id == event_id, Photo.bibs_edited.is_(True))}
@@ -1988,8 +1997,8 @@ def upload_bib_tags(
                 .all()
             )
         }
-        deleted_photo_ids = (_deleted_photo_ids(event_id, db) & requested_photo_ids) - valid_photo_ids
-        missing_photo_ids = sorted(requested_photo_ids - valid_photo_ids - deleted_photo_ids)
+        skipped_ids = (deleted_photo_ids(event_id, db) & requested_photo_ids) - valid_photo_ids
+        missing_photo_ids = sorted(requested_photo_ids - valid_photo_ids - skipped_ids)
         if missing_photo_ids:
             preview = ", ".join(missing_photo_ids[:5])
             suffix = "" if len(missing_photo_ids) <= 5 else ", ..."
@@ -2011,7 +2020,7 @@ def upload_bib_tags(
 
     for entry in req.tags:
         bib_value = entry.bib.strip()
-        if not bib_value or entry.photo_id in edited or entry.photo_id in deleted_photo_ids:
+        if not bib_value or entry.photo_id in edited or entry.photo_id in skipped_ids:
             continue
 
         exists = (
@@ -2035,7 +2044,7 @@ def upload_bib_tags(
             added += 1
 
     db.commit()
-    return BibTagsResult(added=added, skipped_deleted=len(deleted_photo_ids))
+    return BibTagsResult(added=added, skipped_deleted=len(skipped_ids))
 
 
 @router.post(
@@ -2076,9 +2085,6 @@ def upload_photo(
             detail=f"photo_id '{photo_id}' already belongs to a different event.",
         )
     created = existing is None
-    if created and db.get(DeletedPhoto, (event_id, photo_id)) is not None:
-        # Accept and discard, so a batch upload carries on without this photo.
-        return PhotoUploadResult(photo_id=photo_id, kind=kind, size_bytes=file.size or 0, created=False)
 
     storage_root = Path(settings.STORAGE_ROOT)
     dest_dir = storage_root / f"{kind}s" / event.slug
@@ -2109,6 +2115,10 @@ def upload_photo(
             raise HTTPException(422, 'Upload size does not match expected nonempty file')
         if expected_sha256 is not None and not hmac.compare_digest(checksum.hexdigest(), expected_sha256.lower()):
             raise HTTPException(422, 'Upload checksum does not match expected file')
+        if discard_upload(event, existing, photo_id, kind, Path(tmp.name), checksum.hexdigest(), db):
+            # Accepted but not kept, so a batch upload carries on without this photo.
+            Path(tmp.name).unlink(missing_ok=True)
+            return PhotoUploadResult(photo_id=photo_id, kind=kind, size_bytes=size_bytes, created=False)
         object_key = f"{kind}s/{event.slug}/{photo_id}.jpg"
         try:
             asset_storage = get_proof_storage_backend() if kind == 'proof' else get_original_storage_backend()
@@ -2130,7 +2140,10 @@ def upload_photo(
     if kind == "proof":
         preview_width, preview_height = _extract_image_dimensions(dest_path)
         if existing is None:
+            reused_number = photo_id in deleted_photo_ids(event_id, db)
             db.add(Photo(
+                is_hidden=reused_number,
+                hidden_until_original=reused_number,
                 id=photo_id,
                 event_id=event_id,
                 proof_path=object_key,
@@ -2157,6 +2170,8 @@ def upload_photo(
         else:
             existing.original_path = object_key
             existing.state = PhotoState.READY
+            if existing.hidden_until_original:
+                existing.is_hidden = existing.hidden_until_original = False
             if captured_at:
                 existing.captured_at = captured_at
 
