@@ -5,11 +5,11 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import extract, func, or_, select
 
-from app.deps import get_db
+from app.deps import get_db, require_admin
 from app.event_access import create_event_access_token, verify_event_access_token, verify_event_password
 from app.rate_limit import enforce_rate_limit
 from app.schemas import EventOut, EventUnlockOut, EventUnlockRequest, PhotoListOut, PhotoOut, PhotoTimeBucket
@@ -39,7 +39,7 @@ def _is_event_publicly_visible(event: Event, now: datetime | None = None) -> boo
 
 def _event_out(event: Event, app_settings) -> EventOut:
     cover_url = None
-    if event.cover_path:
+    if event.cover_path and not event.is_password_protected:
         version = ""
         if event.cover_updated_at:
             updated_at = event.cover_updated_at
@@ -164,6 +164,10 @@ def _event_cover_response(event: Event) -> Response:
 
     if not cover_abs.exists():
         raise HTTPException(404, "Cover image not found")
+
+    if event.is_password_protected:
+        # The internal nginx cover location always emits public cache headers.
+        return FileResponse(cover_abs, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
     return Response(
         status_code=200,
@@ -345,12 +349,18 @@ def unlock_event(
 @router.get("/events/{event_ref}/cover")
 def get_event_cover(
     event_ref: str,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    x_admin_session: Optional[str] = Header(None),
+    x_event_access: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ) -> Response:
     event = _resolve_visible_event_ref(event_ref, db)
     if not event:
         raise HTTPException(404, "Cover image not found")
 
+    if event.is_password_protected and not verify_event_access_token(x_event_access, event.id):
+        require_admin(request, authorization, x_admin_session)
     return _event_cover_response(event)
 
 

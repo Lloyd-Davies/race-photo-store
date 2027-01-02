@@ -9,6 +9,7 @@ interface EventTileProps {
 
 function formatEventDate(date: string) {
   return new Date(date).toLocaleDateString('en-GB', {
+    timeZone: 'UTC',
     day: 'numeric',
     month: 'long',
     year: 'numeric',
@@ -39,7 +40,7 @@ export default function EventTile({ event }: EventTileProps) {
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent" />
         <p className="absolute bottom-5 left-5 right-5 max-w-44 text-2xl font-semibold leading-none text-white">
-          {new Date(event.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}
+          {new Date(event.date).toLocaleDateString('en-GB', { timeZone: 'UTC', day: '2-digit', month: 'short' })}
         </p>
       </div>
 

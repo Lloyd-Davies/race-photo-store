@@ -11,7 +11,9 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.deps import get_db
-from app.routes.events import _is_event_publicly_visible
+from app.routes.config import public_branding
+from app.routes.events import _event_out, _is_event_publicly_visible
+from photostore.pricing import get_app_settings
 from photostore.config import settings
 from photostore.models import Event, EventStatus
 
@@ -130,14 +132,18 @@ def _render_page(
     page_kind: str,
     status_code: int = 200,
     event: Event | None = None,
-    public_events: list[Event] | None = None,
+    public_events: list[dict] | None = None,
     structured_data: dict | list[dict] | None = None,
     social_image: str | None = None,
 ) -> HTMLResponse:
+    snapshot = {"config": public_branding()}
+    if public_events is not None:
+        snapshot["events"] = public_events
     response = templates.TemplateResponse(
         request=request,
         name="seo_page.html",
         context={
+            "snapshot": snapshot,
             "title": title,
             "description": description,
             "canonical": canonical,
@@ -171,10 +177,19 @@ def robots_txt() -> PlainTextResponse:
             "Allow: /covers/",
             "Allow: /proofs/",
             "Disallow: /admin",
+            "Allow: /api/config$",
+            "Allow: /api/events$",
+            "Allow: /api/events/",
+            "Disallow: /api/events/*/unlock",
+            "Disallow: /api/events/*/photos/*/proof",
             "Disallow: /api/",
             "Disallow: /cart",
             "Disallow: /orders/",
             "Disallow: /d/",
+            "",
+            "User-agent: Googlebot-Image",
+            "Disallow: /",
+            "Allow: /covers/",
             "",
             f"Sitemap: {_absolute('/sitemap.xml')}",
             "",
@@ -251,9 +266,19 @@ def homepage(request: Request, db: Session = Depends(get_db)) -> HTMLResponse:
             .order_by(Event.date.desc(), Event.slug.asc())
             .all()
         )
+        pricing = get_app_settings(db)
+        tile_fields = {
+            "id", "slug", "name", "date", "location", "status", "is_password_protected",
+            "effective_photo_price_pence", "currency", "cover_url",
+        }
+        tiles = [_event_out(event, pricing).model_dump(mode="json", include=tile_fields) for event in events]
     except Exception:
         logger.exception("Could not load public events for initial homepage HTML")
-        events = []
+        return HTMLResponse(
+            "<h1>Galleries temporarily unavailable</h1><p>Please try again shortly.</p>",
+            status_code=503,
+            headers={"Retry-After": "300", "Cache-Control": "no-store", "X-Robots-Tag": PRIVATE_ROBOTS},
+        )
     return _render_page(
         request,
         title=settings.SEO_DEFAULT_TITLE,
@@ -261,7 +286,7 @@ def homepage(request: Request, db: Session = Depends(get_db)) -> HTMLResponse:
         canonical=_absolute("/"),
         robots=_query_robots(request),
         page_kind="home",
-        public_events=events,
+        public_events=tiles,
         structured_data=_organization_schema(),
     )
 

@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { fetchSiteConfig, type SiteConfig } from '../api/siteConfig'
 
+import { readSnapshot } from '../publicSnapshot'
+
 const DEFAULT: SiteConfig = {
   site_name: 'Race Photos',
   site_tagline: 'Your race, your photos.',
@@ -12,19 +14,28 @@ const DEFAULT: SiteConfig = {
   seo_logo_url: `${window.location.origin}/favicon.svg`,
 }
 
-const SiteConfigContext = createContext<SiteConfig>(DEFAULT)
+const SiteConfigContext = createContext<SiteConfig & { retryConfig?: () => void }>(DEFAULT)
 
 export function SiteConfigProvider({ children }: { children: ReactNode }) {
-  const [config, setConfig] = useState<SiteConfig>(DEFAULT)
+  const [config, setConfig] = useState<SiteConfig>(() => ({ ...DEFAULT, ...readSnapshot().config }))
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
+    let active = true
     fetchSiteConfig()
-      .then((settings) => setConfig({ ...DEFAULT, ...settings }))
-      .catch(() => { /* keep defaults if API unreachable */ })
-  }, [])
+      .then(settings => { if (active) setConfig(previous => ({ ...previous, ...settings })) })
+      .catch(() => { if (active) setFailed(true) })
+    return () => { active = false }
+  }, [attempt])
+
+  function retryConfig() {
+    setFailed(false)
+    setAttempt(value => value + 1)
+  }
 
   return (
-    <SiteConfigContext.Provider value={config}>
+    <SiteConfigContext.Provider value={failed ? { ...config, retryConfig } : config}>
       {children}
     </SiteConfigContext.Provider>
   )

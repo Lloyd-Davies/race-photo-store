@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { readSnapshot } from '../publicSnapshot'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, ImageOff, Loader2 } from 'lucide-react'
 import { Link } from 'react-router-dom'
@@ -13,12 +15,14 @@ export default function EventList() {
   const siteConfig = useSiteConfig()
   const { site_name } = siteConfig
   const location = useLocation()
-  const { data: events, isLoading, error } = useQuery({
+  const [initial] = useState(() => location.key === 'default' ? readSnapshot().events : undefined)
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['events'],
     queryFn: fetchEvents,
   })
 
-  const eventCount = events?.length ?? 0
+  const events = data ?? initial
+  const eventCount = events?.length ?? '-'
 
   return (
     <>
@@ -33,6 +37,7 @@ export default function EventList() {
           '@type': 'Organization',
           name: site_name,
           url: siteConfig.seo_site_url,
+          email: siteConfig.support_email || undefined,
           logo: siteConfig.seo_logo_url,
           description: siteConfig.seo_default_description,
         }}
@@ -83,7 +88,7 @@ export default function EventList() {
           )}
         </div>
 
-        {isLoading && (
+        {isLoading && !events && (
           <div className="grid gap-4 lg:grid-cols-2">
             {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="h-52 rounded-lg" />
@@ -91,11 +96,13 @@ export default function EventList() {
           </div>
         )}
 
-        {error && (
-          <div className="flex min-h-64 flex-col items-center justify-center gap-3 rounded-lg border border-surface-700 bg-surface-900 px-4 text-center text-content-muted">
-            <ImageOff size={36} />
-            <p className="font-medium text-content">Events could not be loaded</p>
-            <p className="max-w-sm text-sm">Refresh the page or try again shortly.</p>
+        {(error || siteConfig.retryConfig) && (
+          <div role="status" className="flex items-center gap-3 text-content-muted">
+            <p>{error ? 'Could not refresh galleries.' : 'Could not refresh site settings.'}</p>
+            <button className="underline" onClick={() => {
+              if (error) void refetch()
+              siteConfig.retryConfig?.()
+            }}>Try again</button>
           </div>
         )}
 

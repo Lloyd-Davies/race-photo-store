@@ -1,6 +1,7 @@
 import { apiGet } from './client'
 
 export interface SiteConfig {
+  support_email?: string | null
   site_name: string
   site_tagline: string
   allow_stripe_promotion_codes: boolean

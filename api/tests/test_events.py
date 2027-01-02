@@ -546,7 +546,7 @@ def test_get_public_proof_locked_event_returns_not_found(client, db_session, tmp
     assert resp.status_code == 404
 
 
-def test_get_event_cover_locked_event_is_public(client, db_session, tmp_path, monkeypatch):
+def test_get_event_cover_locked_event_requires_access(client, db_session, tmp_path, monkeypatch):
     from datetime import datetime, timezone
 
     from app.event_access import hash_event_password
@@ -574,9 +574,17 @@ def test_get_event_cover_locked_event_is_public(client, db_session, tmp_path, mo
     cover_file.parent.mkdir(parents=True, exist_ok=True)
     cover_file.write_bytes(b"FAKEJPEG")
 
-    cover = client.get(f"/api/events/{event.slug}/cover")
-    assert cover.status_code == 200
-    assert cover.headers["X-Accel-Redirect"].endswith(f"/{event.slug}/cover.jpg")
+    path = f"/api/events/{event.slug}/cover"
+    assert client.get(path).status_code == 401
+    assert client.get(f"/covers/{event.slug}.jpg").status_code == 404
+    assert client.get(f"/api/events/{event.slug}/photos").status_code == 401
+    assert client.get(f"/api/events/{event.slug}").json()["cover_url"] is None
+    from app.event_access import create_event_access_token
+    cover = client.get(path, headers={"X-Event-Access": create_event_access_token(event.id)[0]})
+    assert cover.content == b"FAKEJPEG"
+    assert cover.headers["Cache-Control"] == "private, no-store"
+    token = client.post("/api/admin/login", json={"admin_token": "test-admin-token"}).json()["access_token"]
+    assert client.get(path, headers={"Authorization": f"Bearer {token}"}).content == b"FAKEJPEG"
 
     photos = client.get(f"/api/events/{event.slug}/photos")
     assert photos.status_code == 401

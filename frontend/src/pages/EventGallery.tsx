@@ -34,6 +34,7 @@ import { useSiteConfig } from '../context/SiteConfig'
 function formatEventDate(date?: string) {
   if (!date) return 'Date to be confirmed'
   return new Date(date).toLocaleDateString('en-GB', {
+    timeZone: 'UTC',
     day: 'numeric',
     month: 'long',
     year: 'numeric',
@@ -267,7 +268,7 @@ export default function EventGallery() {
     ? titleFromTemplate(`${event.name} – ${formatEventDate(event.date)} Photos`, siteConfig)
     : titleFromTemplate(eventError ? 'Gallery not found' : 'Gallery', siteConfig)
   const socialImage = event?.cover_url && !event.is_password_protected
-    ? absoluteSeoUrl(event.cover_url, siteConfig)
+    ? absoluteSeoUrl(event.cover_url.split('?')[0], siteConfig)
     : undefined
   const eventStructuredData = event && !event.is_password_protected
     ? [
@@ -277,6 +278,7 @@ export default function EventGallery() {
           name: event.name,
           description: eventDescription,
           url: canonicalUrl,
+          isPartOf: { '@type': 'WebSite', name: siteConfig.site_name, url: siteConfig.seo_site_url },
           mainEntity: {
             '@type': 'ImageGallery',
             name: `${event.name} photo gallery`,
@@ -388,15 +390,16 @@ export default function EventGallery() {
 
   return (
     <>
-      <SeoHead
+      {!eventLoading && <SeoHead
         title={eventTitle}
         description={eventDescription}
         canonicalUrl={canonicalUrl}
         robots={eventError || event?.is_password_protected ? 'noindex, nofollow, noarchive' : robotsForQuery(location.search, !!event)}
         siteName={siteConfig.site_name}
         socialImage={socialImage}
+        socialImageAlt={event && `Photograph from ${event.name}`}
         structuredData={eventStructuredData}
-      />
+      />}
       <PublicPageShell className="space-y-5 sm:space-y-8">
       <nav className="flex min-w-0 items-center gap-3 text-sm" aria-label="Breadcrumb">
         <Link
