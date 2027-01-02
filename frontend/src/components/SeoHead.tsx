@@ -7,6 +7,7 @@ export interface SeoHeadProps {
   canonicalUrl: string
   robots: string
   siteName: string
+  socialImageAlt?: string
   socialImage?: string
   structuredData?: object | object[] | null
 }
@@ -53,6 +54,7 @@ export default function SeoHead({
   canonicalUrl,
   robots,
   siteName,
+  socialImageAlt,
   socialImage,
   structuredData,
 }: SeoHeadProps) {
@@ -75,7 +77,7 @@ export default function SeoHead({
     ensureMeta('name', 'twitter:description', description)
     if (socialImage) {
       ensureMeta('property', 'og:image', socialImage)
-      ensureMeta('property', 'og:image:alt', siteName)
+      ensureMeta('property', 'og:image:alt', socialImageAlt ?? siteName)
       ensureMeta('name', 'twitter:image', socialImage)
     } else {
       removeMeta('property', 'og:image')
@@ -103,7 +105,7 @@ export default function SeoHead({
     schema.type = 'application/ld+json'
     schema.textContent = structuredJson
     if (!schema.isConnected) document.head.appendChild(schema)
-  }, [canonicalUrl, description, robots, siteName, socialImage, structuredJson, title])
+  }, [canonicalUrl, description, robots, siteName, socialImage, socialImageAlt, structuredJson, title])
 
   return null
 }
