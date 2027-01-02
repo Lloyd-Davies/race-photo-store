@@ -145,6 +145,13 @@ export default function Cart() {
         </div>
       )}
 
+      {items.some((item) => item.originalPending) && (
+        <p className="mb-6 rounded border border-surface-700 bg-surface-900 px-4 py-3 text-sm text-content">
+          Some of these full-size photos are still being uploaded. You can order now, and we'll email you
+          when the whole order is ready to download.
+        </p>
+      )}
+
       {/* Email */}
       <div className="mb-6">
         <label className="block text-sm text-gray-300 mb-2 font-medium">

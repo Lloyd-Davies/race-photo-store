@@ -13,14 +13,7 @@ import {
   type IngestResult,
 } from '../../api/events'
 import Button from '../../components/Button'
-
-const MIGRATION_LABELS = {
-  NOT_STARTED: 'Not started',
-  QUEUED: 'Waiting',
-  RUNNING: 'Copying',
-  READY: 'Copied',
-  FAILED: 'Failed',
-}
+import { copyStatus, isCopying } from './copyStatus'
 
 type BibTagUploadRow = { photo_id: string; bib: string; confidence?: number }
 
@@ -137,7 +130,7 @@ export default function EventMaintenance({ event }: { event: Event }) {
     queryKey: ['event-storage-migrations', id],
     queryFn: () => fetchEventStorageMigrations(id),
     refetchInterval: (query) =>
-      query.state.data?.migrations.some(({ status }) => status === 'QUEUED' || status === 'RUNNING') ? 3000 : false,
+      query.state.data?.migrations.some(isCopying) ? 3000 : false,
   })
 
   const ingestMut = useMutation({
@@ -176,11 +169,11 @@ export default function EventMaintenance({ event }: { event: Event }) {
     disabled = false,
   ) => {
     const status = migration?.status ?? 'NOT_STARTED'
-    const active = status === 'QUEUED' || status === 'RUNNING'
+    const active = isCopying(migration)
+    const wording = copyStatus(migration)
     const processed = (migration?.migrated_count ?? 0) + (migration?.skipped_count ?? 0) + (migration?.failed_count ?? 0)
     const total = migration?.total_count ?? 0
     const progress = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0
-    const action = status === 'FAILED' ? 'Retry' : status === 'READY' ? 'Check again' : 'Copy'
 
     return (
       <div className="py-4 border-t border-surface-700 first:border-t-0 first:pt-0 last:pb-0">
@@ -188,7 +181,7 @@ export default function EventMaintenance({ event }: { event: Event }) {
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <span className="text-sm font-medium text-content">{label}</span>
-              <span className="text-xs text-content-muted">{MIGRATION_LABELS[status]}</span>
+              <span className={`text-xs ${wording.className}`}>{wording.label}</span>
             </div>
             {(active || status === 'READY' || status === 'FAILED') && (
               <p className="text-xs text-content-muted mt-1">
@@ -211,7 +204,7 @@ export default function EventMaintenance({ event }: { event: Event }) {
             onClick={() => migrationMut.mutate(type)}
           >
             <CloudUpload size={14} className="mr-1" />
-            {action}
+            {wording.action}
           </Button>
         </div>
       </div>

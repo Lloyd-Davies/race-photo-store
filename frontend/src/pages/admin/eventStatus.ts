@@ -3,7 +3,10 @@ import type { Event } from '../../api/events'
 export const plural = (count: number, noun: string) =>
   `${count.toLocaleString('en-GB')} ${noun}${count === 1 ? '' : 's'}`
 
+export const STATUS_LABELS: Record<Event['status'], string> = { DRAFT: 'Draft', ACTIVE: 'Live', ARCHIVED: 'Archived' }
+
 export function formatBytes(bytes: number) {
+  if (bytes === 0) return 'No files'
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`
   if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(0)} MB`
   return `${Math.ceil(bytes / 1e3)} KB`

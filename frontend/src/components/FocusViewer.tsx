@@ -199,6 +199,7 @@ export default function FocusViewer({
       eventId,
       eventSlug,
       proofUrl: activeItem.photo.proof_url,
+      originalPending: activeItem.photo.original_pending,
     })
   }
 

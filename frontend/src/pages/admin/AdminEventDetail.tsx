@@ -1,11 +1,14 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, Pencil } from 'lucide-react'
-import { fetchAdminEvents, fetchEventPhotoSummary, type Event, type EventPhotoSummary } from '../../api/events'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, Images, Pencil } from 'lucide-react'
+import { fetchAdminEvents, fetchEventPhotoSummary, updateEvent, type Event, type EventPhotoSummary } from '../../api/events'
+import { fetchSales } from '../../api/adminReports'
+import Button from '../../components/Button'
 import { Skeleton } from '../../components/Skeleton'
 import EventMaintenance from './EventMaintenance'
-import { formatBytes, plural } from './eventStatus'
+import { moneyKept, salesNotes, shareSold } from './AdminSales'
+import { STATUS_LABELS, formatBytes, plural } from './eventStatus'
 
 const linkButton =
   'inline-flex items-center gap-1.5 rounded border border-surface-600 bg-surface-800 px-3 py-2 text-sm font-medium text-content transition-colors hover:bg-surface-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500'
@@ -20,7 +23,7 @@ function checks(event: Event, photos: EventPhotoSummary) {
       ? { ok: false, title: `${plural(photos.missing_preview_count, 'preview')} missing`, note: 'Runners will see broken images. Upload the previews again from the desktop app.' }
       : { ok: true, title: 'Previews', note: `All ${total} uploaded` },
     photos.missing_original_count > 0
-      ? { ok: false, title: `${plural(photos.missing_original_count, 'original')} missing`, note: 'These photos can be bought but not delivered. Upload the originals again from the desktop app.' }
+      ? { ok: false, title: `${plural(photos.missing_original_count, 'original')} missing`, note: 'Customers can buy these, but their orders wait until you upload the originals from the desktop app.' }
       : event.status === 'ARCHIVED'
         ? { ok: true, title: 'Originals', note: 'None reported missing' }
         : { ok: true, title: 'Originals', note: `All ${total} uploaded` },
@@ -34,7 +37,7 @@ function checks(event: Event, photos: EventPhotoSummary) {
 }
 
 function timeRange(photos: EventPhotoSummary) {
-  if (!photos.first_captured_at || !photos.last_captured_at) return 'Not known'
+  if (!photos.first_captured_at || !photos.last_captured_at) return ''
   const first = new Date(photos.first_captured_at)
   const last = new Date(photos.last_captured_at)
   const day = (date: Date) => date.toLocaleDateString('en-GB', { dateStyle: 'medium', timeZone: 'Europe/London' })
@@ -57,6 +60,15 @@ export default function AdminEventDetail() {
     refetchInterval: 15000,
   })
   const photos = photosQuery.data
+  const salesQuery = useQuery({ queryKey: ['admin-sales'], queryFn: fetchSales, enabled: !!event })
+  const sales = salesQuery.data?.find((row) => row.event_id === id)
+  const queryClient = useQueryClient()
+  const publishMut = useMutation({
+    mutationFn: () => updateEvent(id, { status: 'ACTIVE' }),
+    onSuccess: () => {
+      for (const key of ['admin-events', 'events', 'event']) void queryClient.invalidateQueries({ queryKey: [key] })
+    },
+  })
 
   return (
     <div className="max-w-3xl">
@@ -81,13 +93,17 @@ export default function AdminEventDetail() {
                 {event.location ? `, ${event.location}` : ''}
               </p>
               <p className="mt-1 text-sm text-content-muted">
-                {event.status === 'ACTIVE' ? 'Live' : 'Archived'}
+                {STATUS_LABELS[event.status]}
                 {event.is_password_protected ? ', password protected' : ''}
                 {event.cover_url ? '' : ', no cover'}
                 {`, ${plural(event.order_count ?? 0, 'order')}`}
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap gap-2">
+              <Link to={`/admin/events/${event.id}/photos`} className={linkButton}>
+                <Images size={14} />
+                Photos
+              </Link>
               <Link to={`/admin/events?edit=${event.id}`} className={linkButton}>
                 <Pencil size={14} />
                 Edit
@@ -100,6 +116,14 @@ export default function AdminEventDetail() {
               )}
             </div>
           </div>
+
+          {event.status === 'DRAFT' && (
+            <div className="mb-8 flex flex-col gap-3 rounded-lg border border-sky-500/30 bg-sky-500/10 p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-content">Only you can see this draft. Check its photos, then publish it.</p>
+              <Button size="sm" className="shrink-0" loading={publishMut.isPending} onClick={() => publishMut.mutate()}>Publish event</Button>
+            </div>
+          )}
+          {publishMut.error && <p role="alert" className="mb-6 text-sm text-red-700 dark:text-red-400">{(publishMut.error as Error).message}</p>}
 
           <section aria-labelledby="photo-status" className="mb-10">
             <h2 id="photo-status" className="mb-3 font-semibold text-content">Photo status</h2>
@@ -124,13 +148,34 @@ export default function AdminEventDetail() {
                 </ul>
                 {photos.photo_count > 0 && (
                   <p className="mt-3 text-sm text-content-muted">
-                    Taken {timeRange(photos)}. Files on this server: {formatBytes(photos.original_bytes)} of
+                    {timeRange(photos) && `Taken ${timeRange(photos)}. `}Files on this server: {formatBytes(photos.original_bytes)} of
                     originals and {formatBytes(photos.preview_bytes)} of previews.
                   </p>
                 )}
               </>
             )}
           </section>
+
+          {sales && event.status !== 'DRAFT' && (
+            <section aria-labelledby="event-sales" className="mb-10">
+              <h2 id="event-sales" className="mb-3 font-semibold text-content">Sales</h2>
+              <dl className="grid grid-cols-2 gap-4 border-y border-surface-700 py-4 text-sm sm:grid-cols-4">
+                {[
+                  ['Money kept', moneyKept(sales)],
+                  ['Paid orders', sales.paid_orders],
+                  ['Photos sold', sales.photos_sold],
+                  ['Gallery sold', shareSold(sales)],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <dt className="text-content-muted">{label}</dt>
+                    <dd className="mt-0.5 font-medium tabular-nums text-content">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              {salesNotes(sales) && <p className="mt-3 text-sm text-content-muted">Includes {salesNotes(sales)}.</p>}
+            </section>
+          )}
+          {salesQuery.error && <p role="alert" className="mb-10 text-sm text-red-700 dark:text-red-400">Sales could not be loaded. {(salesQuery.error as Error).message}</p>}
 
           <details onToggle={(e) => setMaintenanceOpen(e.currentTarget.open)}>
             <summary className="cursor-pointer py-2 text-sm font-medium text-content">Maintenance tools</summary>

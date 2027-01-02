@@ -76,6 +76,7 @@ export default function OrderStatus() {
     refetchInterval: (query) => {
       const status = query.state.data?.status
       const zipStatus = query.state.data?.zip?.status
+      if (query.state.data?.awaiting_originals) return 60000
       return (status && POLL_STATUSES.includes(status)) || zipStatus === 'BUILDING' || query.state.data?.recovery_pending ? 3000 : false
     },
   })
@@ -256,7 +257,9 @@ export default function OrderStatus() {
             ? 'Your photos are ready!'
             : status === 'FAILED' && !recovering
               ? 'Something went wrong'
-              : 'Processing your order'}
+              : order.awaiting_originals
+                ? 'Order received'
+                : 'Processing your order'}
         </h1>
 
         <p className="text-sm text-center text-gray-400 mb-8">Order #{id}</p>
@@ -268,7 +271,13 @@ export default function OrderStatus() {
         )}
 
         {/* Progress steps */}
-        {!isFinal || status === 'READY' ? (
+        {order.awaiting_originals && (
+          <p className="mb-6 text-center text-sm text-content">
+            Your order is confirmed. We're still uploading the full-size photos and will email you when
+            they're ready to download. You can close this page.
+          </p>
+        )}
+        {!order.awaiting_originals && (!isFinal || status === 'READY') ? (
           <ol className="space-y-3 mb-8">
             {STEP_ORDER.map((s, i) => (
               <StatusStep
@@ -292,7 +301,7 @@ export default function OrderStatus() {
         {zipAction}
 
         {/* Polling indicator */}
-        {!isFinal && (
+        {!isFinal && !order.awaiting_originals && (
           <p className="text-xs text-gray-500 text-center mt-6">
             Checking automatically every few seconds…
           </p>

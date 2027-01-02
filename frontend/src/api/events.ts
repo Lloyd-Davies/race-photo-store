@@ -6,7 +6,7 @@ export interface Event {
   name: string
   date: string
   location?: string
-  status: 'ACTIVE' | 'ARCHIVED'
+  status: 'DRAFT' | 'ACTIVE' | 'ARCHIVED'
   is_password_protected: boolean
   access_hint?: string
   public_until?: string
@@ -39,6 +39,7 @@ export interface Photo {
   captured_at?: string
   preview_width?: number | null
   preview_height?: number | null
+  original_pending?: boolean
 }
 
 export interface PhotoListResponse {
@@ -127,6 +128,8 @@ export interface EventAssetMigration {
   started_at?: string | null
   completed_at?: string | null
   error?: string | null
+  needs_recheck?: boolean
+  stalled?: boolean
 }
 
 export interface EventAssetMigrations {
@@ -145,6 +148,7 @@ export const createEvent = (body: {
   access_secret?: string
   access_hint?: string
   photo_price_pence?: number
+  status?: Event['status']
 }) =>
   apiPost<EventCreatedOut>('/admin/events', body)
 
@@ -154,7 +158,7 @@ export const updateEvent = (
     name?: string
     date?: string
     location?: string | null
-    status?: 'ACTIVE' | 'ARCHIVED'
+    status?: Event['status']
     public_until?: string | null
     archive_after?: string | null
     is_password_protected?: boolean

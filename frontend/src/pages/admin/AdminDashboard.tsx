@@ -29,6 +29,7 @@ import {
   YAxis,
 } from 'recharts'
 import Button from '../../components/Button'
+import { fetchAttention } from '../../api/adminReports'
 import { fetchAdminEvents } from '../../api/events'
 import {
   fetchAdminMetrics,
@@ -175,6 +176,8 @@ export default function AdminDashboard() {
     refetchInterval: 30000,
   })
 
+  const attention = useQuery({ queryKey: ['admin-attention'], queryFn: fetchAttention, refetchInterval: 60000 })
+
   const reconcileMut = useMutation({
     mutationFn: () => reconcileAdminStripeOrders({ older_than_minutes: 15, limit: 25 }),
     onSuccess: () => {
@@ -235,6 +238,7 @@ export default function AdminDashboard() {
           <p className="text-xs text-content-muted">
             {metrics ? `Updated ${new Date(metrics.generated_at).toLocaleTimeString()}` : 'Loading metrics'}
           </p>
+          <Link to="/admin/sales" className="mt-1 inline-block text-sm text-sky-700 underline dark:text-sky-400">Sales by event</Link>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <select
@@ -387,30 +391,18 @@ export default function AdminDashboard() {
             </Panel>
 
             <Panel>
-              <SectionTitle title="Operational alerts" action={<AlertTriangle size={16} className="text-content-muted" />} />
-              {metrics.alerts.length === 0 ? (
-                <p className="text-sm text-content-muted">No active alerts.</p>
-              ) : (
-                <div className="space-y-2">
-                  {metrics.alerts.map((alert) => (
-                    <div key={alert.type} className={`rounded border px-3 py-2 text-sm ${statusClass(alert.type)}`}>
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="font-medium">{alert.type.replace(/_/g, ' ')}</span>
-                        <span>{alert.count}</span>
-                      </div>
-                      <p className="mt-1 text-xs opacity-90">{alert.message}</p>
-                      {alert.order_ids.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {alert.order_ids.slice(0, 5).map((orderId) => (
-                            <Link key={orderId} to={`/admin/orders/${orderId}`} className="text-xs underline">
-                              #{orderId}
-                            </Link>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
+              <SectionTitle title="Needs attention" action={<AlertTriangle size={16} className="text-content-muted" />} />
+              {attention.data?.open_count === 0 && <p className="text-sm text-content-muted">Nothing needs attention.</p>}
+              {attention.error && <p className="text-sm text-red-700 dark:text-red-400">{(attention.error as Error).message}</p>}
+              <ul className="space-y-2 text-sm text-content">
+                {attention.data?.issues.filter((issue) => !issue.dismissed).slice(0, 5).map((issue) => (
+                  <li key={issue.key}>{issue.title}</li>
+                ))}
+              </ul>
+              {!!attention.data?.open_count && (
+                <Link to="/admin/attention" className="mt-3 inline-block text-sm text-sky-700 underline dark:text-sky-400">
+                  See all {attention.data.open_count}
+                </Link>
               )}
             </Panel>
           </div>

@@ -34,7 +34,7 @@ it('explains what missing files mean for customers', async () => {
   show({ ...healthy, missing_original_count: 2, missing_preview_count: 1 })
   expect(await screen.findByText('2 originals missing')).toBeInTheDocument()
   expect(screen.getByText('1 preview missing')).toBeInTheDocument()
-  expect(screen.getByText(/can be bought but not delivered/)).toBeInTheDocument()
+  expect(screen.getByText(/orders wait until you upload the originals/)).toBeInTheDocument()
 })
 
 it('points an empty event to the desktop app', async () => {

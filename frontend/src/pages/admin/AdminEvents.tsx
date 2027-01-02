@@ -15,7 +15,7 @@ import {
 import Button from '../../components/Button'
 import { Skeleton } from '../../components/Skeleton'
 import { formatMoney } from '../../utils/money'
-import { eventWarnings, matchesSearch, plural } from './eventStatus'
+import { STATUS_LABELS, eventWarnings, matchesSearch, plural } from './eventStatus'
 
 interface CreateForm {
   slug: string
@@ -27,6 +27,7 @@ interface CreateForm {
   access_hint: string
   override_price: boolean
   photo_price_pounds: string
+  draft: boolean
 }
 
 const EMPTY_FORM: CreateForm = {
@@ -39,6 +40,7 @@ const EMPTY_FORM: CreateForm = {
   access_hint: '',
   override_price: false,
   photo_price_pounds: '',
+  draft: true,
 }
 
 interface EditForm {
@@ -82,7 +84,7 @@ function AdminCover({ url }: { url: string }) {
 export default function AdminEvents() {
   const qc = useQueryClient()
   const [form, setForm] = useState<CreateForm>(EMPTY_FORM)
-  const [errors, setErrors] = useState<Partial<CreateForm>>({})
+  const [errors, setErrors] = useState<Partial<Record<keyof CreateForm, string>>>({})
   const [slugEdited, setSlugEdited] = useState(false)
   const [showForm, setShowForm] = useState(false)
   const [editingEventId, setEditingEventId] = useState<number | null>(null)
@@ -104,7 +106,7 @@ export default function AdminEvents() {
     queryFn: fetchAdminEvents,
   })
 
-  // Separate from creation: if the cover fails the event stays live, and a
+  // Separate from creation: if the cover fails the event still exists, and a
   // retry sends only the cover.
   const newCoverMut = useMutation({
     mutationFn: ({ eventId, file }: { eventId: number; name: string; file: File }) => uploadEventCover(eventId, file),
@@ -121,6 +123,7 @@ export default function AdminEvents() {
         name: form.name,
         date: form.date,
         location: form.location || undefined,
+        status: form.draft ? 'DRAFT' : 'ACTIVE',
         is_password_protected: form.is_password_protected,
         access_secret: form.is_password_protected ? form.access_secret || undefined : undefined,
         access_hint: form.is_password_protected ? form.access_hint || undefined : undefined,
@@ -239,7 +242,7 @@ export default function AdminEvents() {
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    const errs: Partial<CreateForm> = {}
+    const errs: Partial<Record<keyof CreateForm, string>> = {}
     if (!form.slug) errs.slug = 'Required'
     if (!form.name) errs.name = 'Required'
     if (!form.date) errs.date = 'Required'
@@ -327,7 +330,7 @@ export default function AdminEvents() {
       )}
       {newCoverMut.isError && (
         <div role="alert" className="mb-6 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-content">
-          <p className="font-medium">{newCoverMut.variables.name} is live, but its cover didn't upload.</p>
+          <p className="font-medium">{newCoverMut.variables.name} was created, but its cover didn't upload.</p>
           <p className="mt-1 text-content-muted">{(newCoverMut.error as Error).message}</p>
           <div className="mt-3 flex gap-2">
             <Button size="sm" onClick={() => newCoverMut.mutate(newCoverMut.variables)}>Retry cover</Button>
@@ -446,6 +449,15 @@ export default function AdminEvents() {
             )}
           </div>
 
+          <label className="flex items-center gap-2 text-xs text-content cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={form.draft}
+              onChange={(e) => setForm((prev) => ({ ...prev, draft: e.target.checked }))}
+            />
+            Keep as a draft until I publish it
+          </label>
+
           {createMut.error && (
             <p className="text-xs text-red-700 dark:text-red-400">
               {(createMut.error as Error).message ?? 'Failed to create event.'}
@@ -453,7 +465,9 @@ export default function AdminEvents() {
           )}
 
           <p className="text-xs text-content-muted">
-            The event goes live as soon as you create it{form.is_password_protected ? ', behind its password' : ''}.
+            {form.draft
+              ? 'Only you can see a draft. Upload its photos, check them, then publish it from the event page.'
+              : `The event goes live as soon as you create it${form.is_password_protected ? ', behind its password' : ''}.`}
           </p>
 
           <div className="flex gap-3 pt-2">
@@ -506,7 +520,8 @@ export default function AdminEvents() {
             onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
             className="rounded-md border border-surface-600 bg-surface-800 px-3 py-2 text-sm text-content focus:outline-none focus:ring-1 focus:ring-sky-500"
           >
-            <option value="ALL">Live and archived</option>
+            <option value="ALL">All events</option>
+            <option value="DRAFT">Drafts</option>
             <option value="ACTIVE">Live</option>
             <option value="ARCHIVED">Archived</option>
           </select>
@@ -551,6 +566,7 @@ export default function AdminEvents() {
                       onChange={(e) => setEditForm((prev) => (prev ? { ...prev, status: e.target.value as Event['status'] } : prev))}
                       className="bg-surface-800 border border-surface-600 rounded-md text-sm text-content px-3 py-2"
                     >
+                      <option value="DRAFT">Draft</option>
                       <option value="ACTIVE">Live</option>
                       <option value="ARCHIVED">Archived</option>
                     </select>
@@ -719,7 +735,7 @@ export default function AdminEvents() {
                       : 'bg-surface-700 text-content-muted'
                   }`}
                 >
-                  {event.status === 'ACTIVE' ? 'Live' : 'Archived'}
+                  {STATUS_LABELS[event.status]}
                 </span>
                 {editingEventId === event.id ? (
                   <>

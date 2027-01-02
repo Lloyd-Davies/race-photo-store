@@ -138,7 +138,7 @@ function OrderActions({ order }: Props) {
         variant="secondary"
         onClick={() => rebuildMut.mutate()}
         loading={rebuildMut.isPending}
-        disabled={order.status === 'PENDING' || order.status === 'BUILDING'}
+        disabled={order.status === 'PENDING' || order.status === 'BUILDING' || !!order.originals_waiting_since}
       >
         <RefreshCw size={13} className="mr-1" />
         Rebuild ZIP
@@ -230,6 +230,12 @@ export default function AdminOrderDetail() {
 
       {order && (
         <div className="bg-surface-900 border border-surface-700 rounded-xl p-4 mb-6">
+          {order.originals_waiting_since && (
+            <p className="mb-4 rounded border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-content">
+              Paid, and waiting for full-size photos since {new Date(order.originals_waiting_since).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}.
+              Once you upload them from the desktop app, the customer is emailed automatically.
+            </p>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">
             <p className="text-content-muted">Email: <span className="text-content">{order.email || '—'}</span></p>
             <p className="text-content-muted">Event: <span className="text-content">{order.event_slug || '—'}</span></p>

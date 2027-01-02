@@ -68,6 +68,12 @@ export const apiPost = <T>(path: string, body?: unknown, headers?: HeadersInit) 
     body: JSON.stringify(body),
   })
 
+export const apiPut = <T>(path: string, body?: unknown) =>
+  request<T>(path, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+
 export const apiPutForm = <T>(path: string, body: FormData) =>
   request<T>(
     path,

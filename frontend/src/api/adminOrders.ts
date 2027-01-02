@@ -31,6 +31,7 @@ export interface AdminOrder {
   zip_status?: DeliveryZipStatus
   zip_expires_at?: string
   zip_error?: string
+  originals_waiting_since?: string | null
 }
 
 export interface AdminOrderItem {
