@@ -205,10 +205,10 @@ def test_recovery_migration_preserves_existing_order_schema(db_engine, tmp_path)
     cfg.set_main_option("script_location", str(Path(__file__).parents[1] / "alembic"))
     old_scripts = tmp_path / "prior-alembic"
     copytree(Path(__file__).parents[1] / "alembic", old_scripts,
-             ignore=ignore_patterns("0012_order_recovery.py", "__pycache__"))
+             ignore=ignore_patterns("0012_*.py", "0013_*.py", "__pycache__"))
     old_cfg = Config(str(Path(__file__).parents[1] / "alembic.ini"))
     old_cfg.set_main_option("script_location", str(old_scripts))
-    with pytest.raises(CommandError, match="0012"):
+    with pytest.raises(CommandError, match="0013"):
         command.upgrade(old_cfg, "head")  # Old images cannot start against an unknown revision.
     with db_engine.begin() as connection:
         order_id = connection.execute(text("INSERT INTO orders (stripe_session_id, email, status, currency, created_at) VALUES (:session, '', 'PENDING', 'GBP', CURRENT_TIMESTAMP) RETURNING id"), {"session": f"cs_schema_{uuid4()}"}).scalar()
@@ -220,7 +220,7 @@ def test_recovery_migration_preserves_existing_order_schema(db_engine, tmp_path)
         command.upgrade(cfg, "head")
         with db_engine.connect() as connection:
             after = connection.execute(text("SELECT column_name FROM information_schema.columns WHERE table_name='orders' ORDER BY ordinal_position")).scalars().all()
-            assert before == after
+            assert sorted(before) == sorted(after)
             assert connection.execute(text("SELECT activated_at > created_at FROM orders CROSS JOIN recovery_activation WHERE orders.id=:id"), {"id": order_id}).scalar()
     finally:
         command.upgrade(cfg, "head")

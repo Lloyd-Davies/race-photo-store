@@ -23,7 +23,8 @@ _ORDER_CONFIRMED_HTML = """\
   <h1>Order Confirmed</h1>
   <p>Hi {{ customer_email }},</p>
   <p>Thanks for your order! We've received your payment for <strong>{{ event_name }}</strong>.</p>
-  <p>Your order page contains your purchased photo links.</p>
+  {% if awaiting_originals %}<p>We are still uploading the full-size photos. We will email you as soon as they are ready to download. You don't need to do anything.</p>
+  {% else %}<p>Your order page contains your purchased photo links.</p>{% endif %}
   <p><strong>Order reference:</strong> #{{ order_id }}</p>
   <p>
     <a href="{{ order_status_url }}">View your order status</a>
@@ -43,7 +44,7 @@ Hi {{ customer_email }},
 
 Thanks for your order! We have received your payment for {{ event_name }}.
 
-Your order page contains your purchased photo links.
+{% if awaiting_originals %}We are still uploading the full-size photos. We will email you as soon as they are ready to download. You don't need to do anything.{% else %}Your order page contains your purchased photo links.{% endif %}
 
 Order reference: #{{ order_id }}
 Order status: {{ order_status_url }}

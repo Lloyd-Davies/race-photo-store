@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from unittest.mock import Mock
 
 import pytest
@@ -43,7 +44,8 @@ def test_active_migration_blocks_deletion_even_with_force(
     from app.routes import admin
     remote = Mock()
     monkeypatch.setattr(admin, 'R2StorageBackend', lambda: remote)
-    db_session.add(EventAssetMigration(event_id=test_event.id, asset_type=AssetType.PROOFS, status=status))
+    db_session.add(EventAssetMigration(event_id=test_event.id, asset_type=AssetType.PROOFS, status=status,
+                                       heartbeat_at=datetime.now(timezone.utc)))
     db_session.flush()
     response = admin_client.delete(f'/api/admin/events/{test_event.id}?delete_files=true&force=true')
     assert response.status_code == 409

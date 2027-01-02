@@ -18,7 +18,7 @@ def exclusion(order, db):
     if order.paid_at and not order.items:
         return "Purchased photo records unavailable; review the order"
     delivery = db.query(Delivery).filter_by(order_id=order.id).first()
-    if not delivery and order.paid_at:
+    if not delivery and order.paid_at and not order.originals_waiting_since:
         from .config import settings
         if order.paid_at + timedelta(hours=settings.ORDER_ACCESS_TTL_HOURS) <= now():
             return "Paid order access period expired"

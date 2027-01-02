@@ -10,11 +10,16 @@ from sqlalchemy.orm import Session
 from sqlalchemy import extract, func, or_, select
 
 from app.deps import get_db, require_admin
-from app.event_access import create_event_access_token, verify_event_access_token, verify_event_password
+from app.event_access import (
+    create_event_access_token,
+    verify_admin_preview_token,
+    verify_event_access_token,
+    verify_event_password,
+)
 from app.rate_limit import enforce_rate_limit
 from app.schemas import EventOut, EventUnlockOut, EventUnlockRequest, PhotoListOut, PhotoOut, PhotoTimeBucket
 from photostore.config import settings
-from photostore.models import Event, EventStatus, Photo, PhotoTag
+from photostore.models import Event, EventStatus, Photo, PhotoState, PhotoTag
 from photostore.pricing import effective_photo_price_pence, get_app_settings
 from photostore.storage import R2StorageBackend, get_proof_storage_backend
 
@@ -150,7 +155,7 @@ def _public_photo_proof_response(photo: Photo) -> Response:
         raise HTTPException(503, "Proof image temporarily unavailable")
 
 
-def _event_cover_response(event: Event) -> Response:
+def _event_cover_response(event: Event, private: bool = False) -> Response:
     if not event.cover_path:
         raise HTTPException(404, "Cover image not found")
 
@@ -165,7 +170,7 @@ def _event_cover_response(event: Event) -> Response:
     if not cover_abs.exists():
         raise HTTPException(404, "Cover image not found")
 
-    if event.is_password_protected:
+    if private or event.is_password_protected:
         # The internal nginx cover location always emits public cache headers.
         return FileResponse(cover_abs, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
@@ -209,25 +214,29 @@ def _gallery_event(event_ref: str, x_event_access: str | None, db: Session) -> E
     return event
 
 
-def _gallery_photos(db: Session, event: Event, bib: str | None):
-    q = db.query(Photo).filter(Photo.event_id == event.id)
-
-    if bib is not None:
-        bib_value = bib.strip()
-        tag_value = func.trim(PhotoTag.value)
-        tags = select(PhotoTag.photo_id).where(PhotoTag.tag_type == "bib")
-        if bib_value.isdigit():
-            normalized_digits = bib_value.lstrip("0") or "0"
-            tags = tags.where(
-                or_(
-                    tag_value == bib_value,
-                    func.ltrim(tag_value, "0") == normalized_digits,
-                )
+def photos_with_bib(bib: str):
+    bib_value = bib.strip()
+    tag_value = func.trim(PhotoTag.value)
+    tags = select(PhotoTag.photo_id).where(PhotoTag.tag_type == "bib")
+    if bib_value.isdigit():
+        normalized_digits = bib_value.lstrip("0") or "0"
+        return tags.where(
+            or_(
+                tag_value == bib_value,
+                func.ltrim(tag_value, "0") == normalized_digits,
             )
-        else:
-            tags = tags.where(tag_value == bib_value)
-        q = q.filter(Photo.id.in_(tags))
+        )
+    return tags.where(tag_value == bib_value)
 
+
+def gallery_order():
+    return Photo.captured_at.asc().nullslast(), Photo.id.asc()
+
+
+def _gallery_photos(db: Session, event: Event, bib: str | None):
+    q = db.query(Photo).filter(Photo.event_id == event.id, Photo.is_hidden.is_(False))
+    if bib is not None:
+        q = q.filter(Photo.id.in_(photos_with_bib(bib)))
     return q
 
 
@@ -296,7 +305,7 @@ def list_photos(
             q = q.filter(minute.between(start, end))
 
     total = q.count()
-    photos = q.order_by(Photo.captured_at.asc().nullslast(), Photo.id.asc()).offset((page - 1) * page_size).limit(page_size).all()
+    photos = q.order_by(*gallery_order()).offset((page - 1) * page_size).limit(page_size).all()
 
     return PhotoListOut(
         photos=[
@@ -310,6 +319,7 @@ def list_photos(
                 captured_at=p.captured_at,
                 preview_width=p.preview_width,
                 preview_height=p.preview_height,
+                original_pending=p.state == PhotoState.MISSING,
             )
             for p in photos
         ],
@@ -355,9 +365,16 @@ def get_event_cover(
     x_event_access: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ) -> Response:
-    event = _resolve_visible_event_ref(event_ref, db)
+    event = _resolve_event_ref(event_ref, db)
     if not event:
         raise HTTPException(404, "Cover image not found")
+    if not _is_event_publicly_visible(event):
+        # Drafts and archived events keep their cover in the admin area only.
+        try:
+            require_admin(request, authorization, x_admin_session)
+        except HTTPException:
+            raise HTTPException(404, "Cover image not found") from None
+        return _event_cover_response(event, private=True)
 
     if event.is_password_protected and not verify_event_access_token(x_event_access, event.id):
         require_admin(request, authorization, x_admin_session)
@@ -372,8 +389,10 @@ def get_event_proof(
     access_token: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ) -> Response:
-    event = _resolve_visible_event_ref(event_ref, db)
-    if not event:
+    provided_access = x_event_access or access_token
+    event = _resolve_event_ref(event_ref, db)
+    admin_preview = event is not None and verify_admin_preview_token(provided_access, event.id)
+    if not event or not (admin_preview or _is_event_publicly_visible(event)):
         raise HTTPException(404, "Event not found")
 
     photo = (
@@ -381,10 +400,9 @@ def get_event_proof(
         .filter(Photo.id == photo_id, Photo.event_id == event.id)
         .first()
     )
-    if not photo:
+    if not photo or (photo.is_hidden and not admin_preview):
         raise HTTPException(404, "Photo not found")
 
-    provided_access = x_event_access or access_token
     if event.is_password_protected and not verify_event_access_token(provided_access, event.id):
         raise HTTPException(401, "Event is locked. Unlock required.")
 
@@ -409,7 +427,7 @@ def get_public_proof(
         .filter(Photo.id == photo_id, Photo.event_id == event.id)
         .first()
     )
-    if not photo:
+    if not photo or photo.is_hidden:
         raise HTTPException(404, "Proof image not found")
 
     return _public_photo_proof_response(photo)

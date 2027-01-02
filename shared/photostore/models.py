@@ -14,6 +14,7 @@ from sqlalchemy import (
     JSON,
     String,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, relationship
@@ -35,6 +36,7 @@ class Base(DeclarativeBase):
 
 
 class EventStatus(str, enum.Enum):
+    DRAFT = "DRAFT"
     ACTIVE = "ACTIVE"
     ARCHIVED = "ARCHIVED"
 
@@ -125,6 +127,10 @@ class EventAssetMigration(Base):
     started_at = Column(DateTime(timezone=True))
     completed_at = Column(DateTime(timezone=True))
     error = Column(String(1000))
+    last_photo_id = Column(String)  # resume point between time slices
+    heartbeat_at = Column(DateTime(timezone=True))
+    # Set when photos change after (or during) a copy, so READY is not trusted.
+    needs_recheck = Column(Boolean, nullable=False, default=False, server_default=false())
 
     event = relationship("Event", back_populates="asset_migrations")
 
@@ -145,6 +151,9 @@ class Photo(Base):
     state = Column(Enum(PhotoState), nullable=False, default=PhotoState.READY)
     preview_width = Column(Integer)
     preview_height = Column(Integer)
+    is_hidden = Column(Boolean, nullable=False, default=False, server_default=false())
+    # Hand-corrected bibs survive later automatic tag uploads.
+    bibs_edited = Column(Boolean, nullable=False, default=False, server_default=false())
 
     event = relationship("Event", back_populates="photos")
     tags = relationship("PhotoTag", back_populates="photo")
@@ -196,6 +205,7 @@ class Order(Base):
     stripe_pricing_synced_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), default=utcnow)
     paid_at = Column(DateTime(timezone=True))
+    originals_waiting_since = Column(DateTime(timezone=True))
 
     items = relationship("OrderItem", back_populates="order")
     delivery = relationship("Delivery", back_populates="order", uselist=False)
@@ -371,6 +381,18 @@ class StripeEvent(Base):
     order = relationship("Order", back_populates="stripe_events")
 
 
+class AttentionNotice(Base):
+    """What the operator has been told about, or dismissed, for each open problem."""
+
+    __tablename__ = "attention_notices"
+
+    key = Column(String, primary_key=True)
+    first_seen_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    last_seen_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    notified_at = Column(DateTime(timezone=True))
+    dismissed_at = Column(DateTime(timezone=True))
+
+
 class AppSettings(Base):
     __tablename__ = "app_settings"
 
@@ -378,5 +400,6 @@ class AppSettings(Base):
     default_photo_price_pence = Column(Integer, nullable=False, default=500)
     currency = Column(String, nullable=False, default="GBP")
     allow_stripe_promotion_codes = Column(Boolean, nullable=False, default=False)
+    alert_email = Column(String)
     created_at = Column(DateTime(timezone=True), default=utcnow)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
