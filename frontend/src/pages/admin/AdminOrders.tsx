@@ -27,6 +27,7 @@ import {
 } from '../../api/adminOrders'
 import type { OrderStatus } from '../../api/orders'
 import { formatMoney } from '../../utils/money'
+import { confirmExpireDelivery, confirmResetDelivery } from './orderActions'
 
 const ORDER_STATUSES: Array<OrderStatus | 'ALL'> = [
   'ALL',
@@ -52,17 +53,17 @@ function badgeClass(status?: string) {
     case 'READY':
     case 'SENT':
     case 'DELIVERED':
-      return 'border-green-500/20 bg-green-500/10 text-green-400'
+      return 'border-green-500/20 bg-green-500/10 text-green-700 dark:text-green-400'
     case 'FAILED':
     case 'BOUNCED':
     case 'BLOCKED':
-      return 'border-red-500/20 bg-red-500/10 text-red-400'
+      return 'border-red-500/20 bg-red-500/10 text-red-700 dark:text-red-400'
     case 'BUILDING':
     case 'PENDING':
     case 'QUEUED':
-      return 'border-sky-500/20 bg-sky-500/10 text-sky-400'
+      return 'border-sky-500/20 bg-sky-500/10 text-sky-700 dark:text-sky-400'
     case 'EXPIRED':
-      return 'border-amber-500/20 bg-amber-500/10 text-amber-400'
+      return 'border-amber-500/20 bg-amber-500/10 text-amber-800 dark:text-amber-400'
     default:
       return 'border-surface-600 bg-surface-800 text-content-muted'
   }
@@ -118,7 +119,10 @@ function OrderActions({
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['admin-orders'] }),
   })
 
+  const actionError = resetMut.error || rebuildMut.error || expireMut.error
+
   return (
+    <>
     <div className="flex gap-1.5 overflow-x-auto md:justify-end md:overflow-visible">
       {order.download_url && (
         <>
@@ -148,7 +152,7 @@ function OrderActions({
         variant="ghost"
         title="Reset delivery"
         aria-label="Reset delivery"
-        onClick={() => resetMut.mutate()}
+        onClick={() => { if (confirmResetDelivery(order)) resetMut.mutate() }}
         loading={resetMut.isPending}
       >
         <RotateCcw size={14} />
@@ -167,16 +171,20 @@ function OrderActions({
       <Button
         size="sm"
         variant="ghost"
-        className="text-red-400 hover:text-red-300"
+        className="text-red-700 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300"
         title="Expire delivery"
         aria-label="Expire delivery"
-        onClick={() => expireMut.mutate()}
+        onClick={() => { if (confirmExpireDelivery(order)) expireMut.mutate() }}
         loading={expireMut.isPending}
         disabled={!order.download_url}
       >
         <Ban size={14} />
       </Button>
     </div>
+    {actionError && (
+      <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-400">{(actionError as Error).message}</p>
+    )}
+    </>
   )
 }
 
@@ -305,8 +313,8 @@ export default function AdminOrders() {
       </div>
 
       {isLoading && <p className="text-sm text-content-muted">Loading orders...</p>}
-      {error && <p className="text-sm text-red-400">{(error as Error).message}</p>}
-      {exportMut.error && <p className="text-sm text-red-400">{(exportMut.error as Error).message}</p>}
+      {error && <p className="text-sm text-red-700 dark:text-red-400">{(error as Error).message}</p>}
+      {exportMut.error && <p className="text-sm text-red-700 dark:text-red-400">{(exportMut.error as Error).message}</p>}
 
       {!isLoading && !error && orders.length === 0 && (
         <p className="text-sm text-content-muted">No orders match your filters.</p>
@@ -334,7 +342,7 @@ export default function AdminOrders() {
                 {orders.map((order) => (
                   <tr key={order.id} className="align-top">
                     <td className="px-4 py-3">
-                      <Link to={`/admin/orders/${order.id}`} className="font-semibold text-content hover:text-sky-400">
+                      <Link to={`/admin/orders/${order.id}`} className="font-semibold text-content hover:text-sky-700 dark:hover:text-sky-400">
                         #{order.id}
                       </Link>
                       <div className="mt-1 flex flex-wrap gap-1">
@@ -352,7 +360,7 @@ export default function AdminOrders() {
                     <td className="px-4 py-3 text-content-muted">{order.paid_at ? new Date(order.paid_at).toLocaleString() : '-'}</td>
                     <td className="px-4 py-3 text-right text-content">{order.item_count}</td>
                     <td className="px-4 py-3 text-right text-content">
-                      {order.collected_pence == null ? <span className="text-amber-400">Unsynced</span> : formatMoney(order.collected_pence, order.currency)}
+                      {order.collected_pence == null ? <span className="text-amber-800 dark:text-amber-400">Unsynced</span> : formatMoney(order.collected_pence, order.currency)}
                     </td>
                     <td className="max-w-[140px] truncate px-4 py-3 text-content-muted">{order.promotion_codes.join(', ') || '-'}</td>
                     <td className="px-4 py-3 text-content-muted">
@@ -372,7 +380,7 @@ export default function AdminOrders() {
               <div key={order.id} className="rounded-lg border border-surface-700 bg-surface-900 p-4">
                 <div className="mb-3 flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <Link to={`/admin/orders/${order.id}`} className="font-semibold text-content hover:text-sky-400">
+                    <Link to={`/admin/orders/${order.id}`} className="font-semibold text-content hover:text-sky-700 dark:hover:text-sky-400">
                       Order #{order.id}
                     </Link>
                     <p className="truncate text-xs text-content-muted">{order.email || '-'}</p>

@@ -19,6 +19,7 @@ export interface OrderZip {
 
 export interface Order {
   id: number
+  awaiting_originals?: boolean
   recovery_pending?: boolean
   recovery_needs_review?: boolean
   status: OrderStatus

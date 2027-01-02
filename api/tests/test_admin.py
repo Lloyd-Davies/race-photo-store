@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 
 # ── Create event ──────────────────────────────────────────────────────────────
 
@@ -502,6 +504,51 @@ def test_admin_expire_delivery_sets_status_expired(admin_client, db_session, tes
     assert db_order.status.value == "EXPIRED"
 
 
+@pytest.mark.parametrize("zip_status, expected", [("READY", "READY"), ("BUILDING", "NOT_REQUESTED")])
+def test_admin_reset_delivery_restores_expired_order(
+    admin_client, db_session, test_photos, zip_status, expected
+):
+    from photostore.models import Delivery, DeliveryZipStatus
+    from photostore.order_access import create_order_access_token
+
+    order = _create_ready_order_with_delivery(db_session, test_photos)
+    delivery = db_session.query(Delivery).filter(Delivery.order_id == order.id).one()
+    delivery.zip_status = DeliveryZipStatus(zip_status)
+    db_session.flush()
+    assert admin_client.post(f"/api/admin/orders/{order.id}/expire-delivery").status_code == 200
+
+    resp = admin_client.post(
+        f"/api/admin/orders/{order.id}/reset-delivery",
+        json={"rotate_token": True, "days_valid": 30},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "READY"
+    assert resp.json()["zip_status"] == expected
+
+    token, _ = create_order_access_token(order.id)
+    customer = admin_client.get(f"/api/orders/{order.id}", headers={"X-Order-Access": token}).json()
+    assert customer["status"] == "READY"
+    assert len(customer["items"]) == len(test_photos)
+
+
+def test_admin_reset_delivery_does_not_email_refunded_order(
+    admin_client, db_session, test_photos, monkeypatch
+):
+    from photostore.config import settings
+    from photostore.models import Communication
+
+    monkeypatch.setattr(settings, "EMAIL_ENABLED", True)
+    order = _create_ready_order_with_delivery(db_session, test_photos)
+    order.stripe_amount_refunded_pence = 500
+    db_session.flush()
+
+    resp = admin_client.post(
+        f"/api/admin/orders/{order.id}/reset-delivery", json={"rotate_token": True, "days_valid": 30}
+    )
+    assert resp.status_code == 200
+    assert db_session.query(Communication).filter_by(order_id=order.id).count() == 0
+
+
 def test_admin_rebuild_zip_enqueues_and_clears_delivery(
     admin_client,
     db_session,
@@ -891,6 +938,61 @@ def test_list_admin_events_returns_all_statuses(admin_client, db_session, test_e
     assert current["currency"] == "GBP"
 
 
+def test_event_photo_status_reports_missing_files_and_bibs(
+    admin_client, db_session, test_event, test_photos, tmp_path, monkeypatch
+):
+    from photostore.config import settings
+    from photostore.models import PhotoState, PhotoTag
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", str(tmp_path))
+    first, second, third = test_photos
+    for photo in test_photos:
+        photo.captured_at = None
+    first.captured_at = datetime(2026, 1, 1, 10, tzinfo=timezone.utc)
+    second.captured_at = datetime(2026, 1, 1, 11, tzinfo=timezone.utc)
+    third.state = PhotoState.MISSING
+    for key, size in ((first.proof_path, 10), (second.proof_path, 20), (first.original_path, 300)):
+        (tmp_path / key).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / key).write_bytes(b"x" * size)
+    db_session.add_all([
+        PhotoTag(photo_id=first.id, tag_type="bib", value="1"),
+        PhotoTag(photo_id=first.id, tag_type="bib", value="2"),
+    ])
+    db_session.flush()
+
+    summary = admin_client.get(f"/api/admin/events/{test_event.id}/photo-summary").json()
+    assert summary["photo_count"] == 3
+    assert summary["missing_preview_count"] == 1
+    assert summary["missing_original_count"] == 2  # one never uploaded, one lost from disk
+    assert summary["bib_photo_count"] == 1
+    assert summary["untimed_photo_count"] == 1
+    assert summary["first_captured_at"].startswith("2026-01-01T10:00")
+    assert summary["last_captured_at"].startswith("2026-01-01T11:00")
+    assert (summary["preview_bytes"], summary["original_bytes"]) == (30, 300)
+
+    # Once originals are served remotely, absence from this disk is not a fault.
+    monkeypatch.setattr(settings, "ORIGINAL_STORAGE_BACKEND", "r2")
+    summary = admin_client.get(f"/api/admin/events/{test_event.id}/photo-summary").json()
+    assert summary["missing_original_count"] == 1
+
+    row = next(e for e in admin_client.get("/api/admin/events").json() if e["id"] == test_event.id)
+    assert (row["photo_count"], row["missing_original_count"], row["bib_photo_count"]) == (3, 1, 1)
+
+
+def test_event_photo_summary_unknown_event(admin_client):
+    assert admin_client.get("/api/admin/events/999999/photo-summary").status_code == 404
+
+
+def test_event_photo_summary_requires_admin(client, test_event):
+    assert client.get(f"/api/admin/events/{test_event.id}/photo-summary").status_code == 401
+
+
+def test_list_admin_events_counts_each_order_once(admin_client, db_session, test_event, test_photos):
+    _create_ready_order_with_delivery(db_session, test_photos)
+    row = next(e for e in admin_client.get("/api/admin/events").json() if e["id"] == test_event.id)
+    assert row["order_count"] == 1
+
+
 def test_list_admin_events_requires_admin(client):
     resp = client.get("/api/admin/events")
     assert resp.status_code == 401
@@ -972,13 +1074,14 @@ def test_delete_event_removes_photos_and_tags(admin_client, db_session, test_eve
     assert db_session.query(Photo).filter(Photo.event_id == test_event.id).count() == 0
 
 
-def test_delete_event_blocked_by_paid_orders(admin_client, db_session, test_event, test_photos):
+@pytest.mark.parametrize("status", ["PAID", "BUILDING", "READY", "EXPIRED"])
+def test_delete_event_blocked_by_paid_orders(admin_client, db_session, test_event, test_photos, status):
     from photostore.models import Order, OrderItem, OrderStatus
 
     order = Order(
         stripe_session_id="cs_block_delete",
         email="a@b.com",
-        status=OrderStatus.PAID,
+        status=OrderStatus(status),
     )
     db_session.add(order)
     db_session.flush()
@@ -990,6 +1093,24 @@ def test_delete_event_blocked_by_paid_orders(admin_client, db_session, test_even
     detail = resp.json()["detail"]
     assert detail["orders_affected"] == 1
     assert "1 paid order" in detail["message"]
+    assert db_session.query(OrderItem).filter(OrderItem.order_id == order.id).count() == 1
+
+
+@pytest.mark.parametrize("status", ["PENDING", "FAILED"])
+def test_delete_event_allows_orders_that_were_never_paid(
+    admin_client, db_session, test_event, test_photos, status
+):
+    from photostore.models import Order, OrderItem, OrderStatus
+
+    order = Order(stripe_session_id="cs_unpaid", email="a@b.com", status=OrderStatus(status))
+    db_session.add(order)
+    db_session.flush()
+    db_session.add(OrderItem(order_id=order.id, photo_id=test_photos[0].id, unit_price_pence=500))
+    db_session.flush()
+
+    resp = admin_client.delete(f"/api/admin/events/{test_event.id}")
+    assert resp.status_code == 200
+    assert resp.json()["orders_affected"] == 0
 
 
 def test_delete_event_force_overrides_paid_orders(admin_client, db_session, test_event, test_photos):

@@ -29,6 +29,7 @@ import {
   YAxis,
 } from 'recharts'
 import Button from '../../components/Button'
+import { fetchAttention } from '../../api/adminReports'
 import { fetchAdminEvents } from '../../api/events'
 import {
   fetchAdminMetrics,
@@ -73,13 +74,13 @@ function compactDate(value: string) {
 function statusClass(value: string) {
   const key = value.toUpperCase()
   if (key.includes('FAILED') || key.includes('ERROR') || key.includes('BLOCKED')) {
-    return 'border-red-500/30 bg-red-500/10 text-red-400'
+    return 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400'
   }
   if (key.includes('READY') || key.includes('SENT') || key.includes('DELIVERED') || key.includes('PAID')) {
-    return 'border-green-500/30 bg-green-500/10 text-green-400'
+    return 'border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-400'
   }
   if (key.includes('PENDING') || key.includes('BUILDING') || key.includes('QUEUED')) {
-    return 'border-sky-500/30 bg-sky-500/10 text-sky-400'
+    return 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400'
   }
   return 'border-surface-600 bg-surface-800 text-content-muted'
 }
@@ -175,6 +176,8 @@ export default function AdminDashboard() {
     refetchInterval: 30000,
   })
 
+  const attention = useQuery({ queryKey: ['admin-attention'], queryFn: fetchAttention, refetchInterval: 60000 })
+
   const reconcileMut = useMutation({
     mutationFn: () => reconcileAdminStripeOrders({ older_than_minutes: 15, limit: 25 }),
     onSuccess: () => {
@@ -222,10 +225,10 @@ export default function AdminDashboard() {
     ? new Date(webhookHealth.last_valid_event_at)
     : null
   const webhookStatus = !webhookHealth?.secret_configured
-    ? { label: 'Not configured', className: 'border-red-500/30 bg-red-500/10 text-red-400' }
+    ? { label: 'Not configured', className: 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400' }
     : lastValidWebhookAt
-      ? { label: 'Valid event received', className: 'border-green-500/30 bg-green-500/10 text-green-400' }
-      : { label: 'Awaiting valid event', className: 'border-amber-500/30 bg-amber-500/10 text-amber-400' }
+      ? { label: 'Valid event received', className: 'border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-400' }
+      : { label: 'Awaiting valid event', className: 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-400' }
 
   return (
     <div className="space-y-6">
@@ -235,6 +238,7 @@ export default function AdminDashboard() {
           <p className="text-xs text-content-muted">
             {metrics ? `Updated ${new Date(metrics.generated_at).toLocaleTimeString()}` : 'Loading metrics'}
           </p>
+          <Link to="/admin/sales" className="mt-1 inline-block text-sm text-sky-700 underline dark:text-sky-400">Sales by event</Link>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <select
@@ -278,17 +282,17 @@ export default function AdminDashboard() {
       </div>
 
       {metricsQuery.error && (
-        <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+        <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-400">
           {(metricsQuery.error as Error).message}
         </p>
       )}
       {reconcileMut.data && (
-        <p className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-300">
+        <p className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-700 dark:text-sky-300">
           {reconcileMut.data.message}
         </p>
       )}
       {pricingSyncMut.data && (
-        <p className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-300">
+        <p className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-700 dark:text-sky-300">
           {pricingSyncMut.data.message} {pricingSyncMut.data.orders_remaining} remain unsynced.
         </p>
       )}
@@ -296,12 +300,12 @@ export default function AdminDashboard() {
       {metrics && (
         <>
           {metrics.mixed_currency && (
-            <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
+            <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
               Mixed currencies are present. Monetary totals are grouped by currency.
             </p>
           )}
           {metrics.pricing_coverage.unsynced_orders > 0 && (
-            <div className="flex flex-col gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-300 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300 sm:flex-row sm:items-center sm:justify-between">
               <span>
                 {metrics.pricing_coverage.unsynced_orders} paid order(s) are excluded from collected revenue until Stripe pricing is synchronized.
               </span>
@@ -372,7 +376,7 @@ export default function AdminDashboard() {
                     <YAxis yAxisId="left" tick={{ fill: 'rgb(156, 163, 175)', fontSize: 12 }} />
                     <YAxis yAxisId="right" orientation="right" tick={{ fill: 'rgb(156, 163, 175)', fontSize: 12 }} />
                     <Tooltip
-                      contentStyle={{ background: 'rgb(17, 24, 39)', border: '1px solid rgb(55, 65, 81)', borderRadius: 8 }}
+                      contentStyle={{ background: 'rgb(var(--s-900))', border: '1px solid rgb(var(--s-700))', borderRadius: 8 }}
                       formatter={(value, name) => (['collected', 'refunded', 'net'].includes(String(name)) ? [formatMoney(Number(value) * 100, currency), name] : [value, name])}
                     />
                     <Legend />
@@ -387,30 +391,18 @@ export default function AdminDashboard() {
             </Panel>
 
             <Panel>
-              <SectionTitle title="Operational alerts" action={<AlertTriangle size={16} className="text-content-muted" />} />
-              {metrics.alerts.length === 0 ? (
-                <p className="text-sm text-content-muted">No active alerts.</p>
-              ) : (
-                <div className="space-y-2">
-                  {metrics.alerts.map((alert) => (
-                    <div key={alert.type} className={`rounded border px-3 py-2 text-sm ${statusClass(alert.type)}`}>
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="font-medium">{alert.type.replace(/_/g, ' ')}</span>
-                        <span>{alert.count}</span>
-                      </div>
-                      <p className="mt-1 text-xs opacity-90">{alert.message}</p>
-                      {alert.order_ids.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {alert.order_ids.slice(0, 5).map((orderId) => (
-                            <Link key={orderId} to={`/admin/orders/${orderId}`} className="text-xs underline">
-                              #{orderId}
-                            </Link>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
+              <SectionTitle title="Needs attention" action={<AlertTriangle size={16} className="text-content-muted" />} />
+              {attention.data?.open_count === 0 && <p className="text-sm text-content-muted">Nothing needs attention.</p>}
+              {attention.error && <p className="text-sm text-red-700 dark:text-red-400">{(attention.error as Error).message}</p>}
+              <ul className="space-y-2 text-sm text-content">
+                {attention.data?.issues.filter((issue) => !issue.dismissed).slice(0, 5).map((issue) => (
+                  <li key={issue.key}>{issue.title}</li>
+                ))}
+              </ul>
+              {!!attention.data?.open_count && (
+                <Link to="/admin/attention" className="mt-3 inline-block text-sm text-sky-700 underline dark:text-sky-400">
+                  See all {attention.data.open_count}
+                </Link>
               )}
             </Panel>
           </div>
@@ -426,7 +418,7 @@ export default function AdminDashboard() {
                         <Cell key={row.key} fill={CHART_COLORS[index % CHART_COLORS.length]} />
                       ))}
                     </Pie>
-                    <Tooltip contentStyle={{ background: 'rgb(17, 24, 39)', border: '1px solid rgb(55, 65, 81)', borderRadius: 8 }} />
+                    <Tooltip contentStyle={{ background: 'rgb(var(--s-900))', border: '1px solid rgb(var(--s-700))', borderRadius: 8 }} />
                     <Legend />
                   </PieChart>
                 </ResponsiveContainer>
@@ -441,7 +433,7 @@ export default function AdminDashboard() {
                     <CartesianGrid stroke="rgba(148, 163, 184, 0.18)" horizontal={false} />
                     <XAxis type="number" tick={{ fill: 'rgb(156, 163, 175)', fontSize: 12 }} allowDecimals={false} />
                     <YAxis dataKey="label" type="category" width={110} tick={{ fill: 'rgb(156, 163, 175)', fontSize: 12 }} />
-                    <Tooltip contentStyle={{ background: 'rgb(17, 24, 39)', border: '1px solid rgb(55, 65, 81)', borderRadius: 8 }} />
+                    <Tooltip contentStyle={{ background: 'rgb(var(--s-900))', border: '1px solid rgb(var(--s-700))', borderRadius: 8 }} />
                     <Bar dataKey="count" fill="#38bdf8" radius={[0, 4, 4, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
@@ -564,7 +556,7 @@ export default function AdminDashboard() {
                       </span>
                       <span className="font-medium text-content">{entry.action.replace(/_/g, ' ')}</span>
                       {entry.order_id && (
-                        <Link to={`/admin/orders/${entry.order_id}`} className="text-xs text-sky-400 hover:text-sky-300">
+                        <Link to={`/admin/orders/${entry.order_id}`} className="text-xs text-sky-700 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300">
                           #{entry.order_id}
                         </Link>
                       )}

@@ -21,6 +21,7 @@ def _module():
 class FakeR2:
     def __init__(self):
         self.objects = set()
+        self.content = {}
         self.uploads = []
 
     def exists(self, key):
@@ -30,6 +31,10 @@ class FakeR2:
         assert Path(source).exists()
         self.objects.add(key)
         self.uploads.append((key, content_type))
+        self.content[key] = Path(source).read_bytes()
+
+    def matches(self, source, key):
+        return self.content.get(key) == Path(source).read_bytes()
 
 
 def _seed(db_session, storage: Path):
@@ -84,6 +89,13 @@ def test_proof_migration_is_idempotent_and_keeps_local_files(
     assert migration.failed_count == 0
     assert all((storage / key).exists() for key in r2.objects)
 
+    # A redelivered message after completion does nothing.
+    module.migrate_event_assets.apply(args=[event.id, "PROOFS"]).get()
+    db_session.refresh(migration)
+    assert migration.migrated_count == 2
+
+    migration.status = AssetMigrationStatus.QUEUED
+    db_session.flush()
     module.migrate_event_assets.apply(args=[event.id, "PROOFS"]).get()
     db_session.refresh(migration)
     assert migration.status == AssetMigrationStatus.READY

@@ -24,7 +24,7 @@ export default function PhotoCard({ photo, eventId, eventSlug, eventName, onFull
     if (inCart) {
       remove(photo.photo_id)
     } else {
-      add({ photoId: photo.photo_id, eventId, eventSlug, proofUrl: photo.proof_url })
+      add({ photoId: photo.photo_id, eventId, eventSlug, proofUrl: photo.proof_url, originalPending: photo.original_pending })
     }
   }
 

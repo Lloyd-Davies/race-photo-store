@@ -61,6 +61,7 @@ class PhotoOut(BaseModel):
     captured_at: Optional[datetime] = None
     preview_width: Optional[int] = None
     preview_height: Optional[int] = None
+    original_pending: bool = False  # on sale before its full-size file arrives
 
 
 class PhotoTimeBucket(BaseModel):
@@ -136,6 +137,7 @@ class OrderZipOut(BaseModel):
 class OrderOut(BaseModel):
     id: int
     status: OrderStatus
+    awaiting_originals: bool = False
     recovery_pending: bool = False
     recovery_needs_review: bool = False
     download_url: Optional[str] = None
@@ -161,6 +163,7 @@ class CreateEventRequest(BaseModel):
     access_password: Optional[str] = None
     access_hint: Optional[str] = None
     photo_price_pence: Optional[int] = None
+    status: EventStatus = EventStatus.ACTIVE
 
     @field_validator("slug")
     @classmethod
@@ -203,6 +206,20 @@ class EventCreatedOut(BaseModel):
 class AdminEventOut(EventOut):
     photo_count: int = 0
     order_count: int = 0
+    missing_original_count: int = 0
+    bib_photo_count: int = 0
+
+
+class EventPhotoSummaryOut(BaseModel):
+    photo_count: int
+    missing_preview_count: int
+    missing_original_count: int
+    bib_photo_count: int
+    untimed_photo_count: int
+    first_captured_at: Optional[datetime] = None
+    last_captured_at: Optional[datetime] = None
+    preview_bytes: int   # files held on this server, not remote copies
+    original_bytes: int
 
 
 class IngestResult(BaseModel):
@@ -223,6 +240,7 @@ class BibTagsRequest(BaseModel):
 
 class BibTagsResult(BaseModel):
     added: int
+    skipped_deleted: int = 0
 
 
 class PhotoUploadResult(BaseModel):
@@ -273,6 +291,8 @@ class EventAssetMigrationOut(BaseModel):
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     error: Optional[str] = None
+    needs_recheck: bool = False
+    stalled: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -317,6 +337,8 @@ class AdminOrderOut(BaseModel):
     zip_status: Optional[DeliveryZipStatus] = None
     zip_expires_at: Optional[datetime] = None
     zip_error: Optional[str] = None
+    originals_waiting_since: Optional[datetime] = None
+    refund_hold: bool = False
 
 
 class AdminOrderListOut(BaseModel):
@@ -587,3 +609,115 @@ class AdminCheckoutSettingsUpdate(BaseModel):
     default_photo_price_pence: Optional[int] = None
     currency: Optional[str] = None
     allow_stripe_promotion_codes: Optional[bool] = None
+
+
+class AdminGalleryPhotoOut(BaseModel):
+    photo_id: str
+    preview_url: str
+    captured_at: Optional[datetime] = None
+    preview_width: Optional[int] = None
+    preview_height: Optional[int] = None
+    is_hidden: bool
+    hidden_until_original: bool = False
+    has_original: bool
+    has_orders: bool
+    bibs: list[str]
+
+
+class AdminGalleryOut(BaseModel):
+    photos: list[AdminGalleryPhotoOut]
+    total: int
+    page: int
+    pages: int
+    hidden_count: int
+    deleted_count: int
+
+
+class PhotoSelectionRequest(BaseModel):
+    photo_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class PhotoVisibilityRequest(PhotoSelectionRequest):
+    hidden: bool
+
+
+class PhotoBibsRequest(BaseModel):
+    bibs: list[str] = Field(max_length=50)
+
+
+class DeletePhotosOut(BaseModel):
+    deleted: list[str]
+    kept_with_orders: list[str]
+
+
+class EventMoneyOut(BaseModel):
+    currency: str
+    taken_pence: int = 0
+    refunded_pence: int = 0
+
+
+class EventSalesOut(BaseModel):
+    event_id: int
+    name: str
+    date: datetime
+    status: EventStatus
+    photo_count: int
+    paid_orders: int
+    free_orders: int
+    photos_sold: int
+    different_photos_sold: int
+    estimated_orders: int  # paid orders whose Stripe total has not synced
+    money: list[EventMoneyOut]
+
+
+class AttentionIssueOut(BaseModel):
+    key: str
+    kind: str
+    title: str
+    detail: str
+    order_id: Optional[int] = None
+    event_id: Optional[int] = None
+    first_seen_at: Optional[datetime] = None
+    dismissed: bool
+
+
+class AttentionOut(BaseModel):
+    open_count: int
+    issues: list[AttentionIssueOut]
+
+
+class AttentionDismissRequest(BaseModel):
+    key: str = Field(min_length=1, max_length=200)
+    dismissed: bool = True
+
+
+class AlertSettingsOut(BaseModel):
+    alert_email: Optional[str] = None
+    email_enabled: bool
+
+
+class AlertSettingsUpdate(BaseModel):
+    alert_email: Optional[str] = None
+
+
+class StorageEventOut(BaseModel):
+    event_id: int
+    name: str
+    status: EventStatus
+    photo_count: int
+    preview_bytes: int
+    original_bytes: int
+    previews: EventAssetMigrationOut
+    originals: EventAssetMigrationOut
+
+
+class StorageOverviewOut(BaseModel):
+    r2_configured: bool
+    previews_backend: str
+    originals_backend: str
+    events: list[StorageEventOut]
+
+
+class StorageCopyAllOut(BaseModel):
+    queued: int
+    skipped: list[str]

@@ -22,6 +22,9 @@ celery_app.conf.beat_schedule = {
     "recover-orders-five-minutely": {
         "task": "tasks.recover_orders.recover_orders", "schedule": 300.0,
     },
+    "check-system-ten-minutely": {
+        "task": "tasks.check_system.check_system", "schedule": 600.0,
+    },
 }
 if settings.ZIP_CLEANUP_ENABLED:
     celery_app.conf.beat_schedule.update({

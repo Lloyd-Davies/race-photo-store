@@ -7,13 +7,14 @@ from sqlalchemy.orm import Session
 
 from app.communication_queue import enqueue_communication_after_commit
 from app.deps import get_db
+from app.routes.cart import unavailable_photos_message
 from app.fulfillment import mark_order_ready
 from app.order_activity import record_order_activity
 from app.order_access import create_order_access_token
 from app.schemas import CheckoutOut, CheckoutRequest
 from photostore.config import settings
 from photostore.recovery import ensure_job
-from photostore.models import Cart, Event, Order, OrderItem, OrderStatus
+from photostore.models import Cart, Event, EventStatus, Order, OrderItem, OrderStatus, Photo
 from photostore.pricing import effective_photo_price_pence, get_app_settings
 
 router = APIRouter(prefix="/api", tags=["checkout"])
@@ -45,6 +46,15 @@ def create_checkout(req: CheckoutRequest, db: Session = Depends(get_db)) -> Chec
 
     if count == 0:
         raise HTTPException(400, "Cart is empty")
+
+    # Photos can be hidden, deleted or withdrawn after the cart was made.
+    available = {row.id for row in db.query(Photo.id).filter(
+        Photo.id.in_(photo_ids), Photo.event_id == event.id, Photo.is_hidden.is_(False))}
+    if event.status != EventStatus.ACTIVE:
+        available = set()
+    unavailable = [photo_id for photo_id in photo_ids if photo_id not in available]
+    if unavailable:
+        raise HTTPException(409, unavailable_photos_message(unavailable))
 
     app_settings = get_app_settings(db)
     unit_amount_pence = effective_photo_price_pence(event, app_settings)
@@ -102,7 +112,8 @@ def create_checkout(req: CheckoutRequest, db: Session = Depends(get_db)) -> Chec
             db,
             order_id=order.id,
             action="ORDER_FULFILLED",
-            message="Free order fulfilled without Stripe payment",
+            message=("Free order is waiting for full-size photos" if order.originals_waiting_since
+                     else "Free order fulfilled without Stripe payment"),
             actor="system",
         )
         db.commit()

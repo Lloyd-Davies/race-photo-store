@@ -31,6 +31,8 @@ export interface AdminOrder {
   zip_status?: DeliveryZipStatus
   zip_expires_at?: string
   zip_error?: string
+  originals_waiting_since?: string | null
+  refund_hold?: boolean
 }
 
 export interface AdminOrderItem {
@@ -155,6 +157,9 @@ export const resetAdminOrderDelivery = (
 
 export const rebuildAdminOrderZip = (orderId: number) =>
   apiPost<AdminOrder>(`/admin/orders/${orderId}/rebuild-zip`)
+
+export const releaseAdminOrder = (orderId: number) =>
+  apiPost<AdminOrder>(`/admin/orders/${orderId}/release`)
 
 export const expireAdminOrderDelivery = (orderId: number) =>
   apiPost<AdminOrder>(`/admin/orders/${orderId}/expire-delivery`)

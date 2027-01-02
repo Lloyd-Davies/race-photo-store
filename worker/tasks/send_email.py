@@ -77,6 +77,7 @@ def _build_context(order: Order, db) -> dict:
         "direct_download_url": direct_download_url,
         "download_expires_at": download_expires_at,
         "max_downloads": max_downloads,
+        "awaiting_originals": order.originals_waiting_since is not None,
     }
 
 
@@ -104,7 +105,8 @@ def send_email(self, communication_id: int) -> None:  # type: ignore[override]
 
         if comm.status in {CommunicationStatus.SENT, CommunicationStatus.DELIVERED, CommunicationStatus.BOUNCED, CommunicationStatus.BLOCKED}:
             return
-        if exclusion(order, db):
+        refund_approved = bool((comm.metadata_json or {}).get("refund_approved"))
+        if exclusion(order, db, allow_refund=refund_approved):
             return
 
         # Render template

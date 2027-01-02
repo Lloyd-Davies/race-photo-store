@@ -6,6 +6,7 @@ export interface CartItem {
   eventId: number
   eventSlug?: string
   proofUrl: string
+  originalPending?: boolean
 }
 
 interface CartStore {

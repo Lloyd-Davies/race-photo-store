@@ -236,3 +236,18 @@ def test_send_email_missing_communication_row_raises(db_session, monkeypatch):
 
     result = _get_send_email_task().apply(args=[999999], throw=False)
     assert result.failed()
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_refunded_order_is_emailed_only_when_released_by_admin(db_session, monkeypatch, approved):
+    se_module = _get_se_module()
+    provider = MagicMock()
+    provider.send.return_value = "msg-refund"
+    monkeypatch.setattr(se_module, "SessionLocal", lambda: db_session)
+    monkeypatch.setattr(se_module, "_get_provider", lambda: provider)
+    order, comm = _seed_order_and_communication(db_session, kind="DOWNLOAD_READY", with_delivery=True)
+    order.stripe_amount_refunded_pence = 100
+    comm.metadata_json = {"refund_approved": True} if approved else None
+    db_session.flush()
+    _get_send_email_task().apply(args=[comm.id])
+    assert provider.send.call_count == (1 if approved else 0)

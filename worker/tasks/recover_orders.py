@@ -5,8 +5,8 @@ import stripe
 from photostore.celery_app import celery_app
 from photostore.config import settings
 from photostore.db import SessionLocal
-from photostore.fulfillment import confirm_payment
-from photostore.models import Communication, CommunicationStatus, Delivery, DeliveryZipStatus, Order, OrderStatus, RecoveryActivation, RecoveryJob
+from photostore.fulfillment import confirm_payment, release_waiting_order
+from photostore.models import Communication, CommunicationStatus, Delivery, DeliveryZipStatus, Order, OrderActivity, OrderStatus, RecoveryActivation, RecoveryJob
 from photostore.recovery import ensure_job, exclusion, now, task_lock
 from photostore.stripe_pricing import stripe_object_dict
 
@@ -18,6 +18,8 @@ def completed(job, order, db):
     if job.kind == "payment":
         missing_email = (settings.EMAIL_ENABLED and order.email and not db.query(Communication.id)
                          .filter_by(order_id=order.id, dedupe_key=f"download_ready:{order.id}").first())
+        if order.originals_waiting_since:
+            return True  # Paid; release_waiting_orders owns it from here.
         return order.status == OrderStatus.READY and order.delivery is not None and not missing_email
     if job.kind == "email":
         comm = db.get(Communication, job.target_id)
@@ -27,6 +29,22 @@ def completed(job, order, db):
     return order.stripe_pricing_status == "SYNCED"
 
 
+def release_waiting_orders(db):
+    waiting = [row.id for row in db.query(Order.id).filter(
+        Order.originals_waiting_since.is_not(None)).order_by(Order.id)]
+    for order_id in waiting:
+        released, communication_id = release_waiting_order(db.get(Order, order_id), db)
+        if released:
+            db.add(OrderActivity(order_id=order_id, actor="system", action="ORIGINALS_ARRIVED",
+                                 message="Full-size photos arrived; order released to the customer"))
+        db.commit()
+        if communication_id:
+            try:
+                celery_app.send_task(TASKS["email"], args=[communication_id])
+            except Exception:
+                pass  # The queued row's recovery job dispatches it later.
+
+
 @celery_app.task(name="tasks.recover_orders.recover_orders")
 def recover_orders():
     db = SessionLocal()
@@ -34,6 +52,7 @@ def recover_orders():
         with task_lock(db, 7210, 0) as acquired:
             if not acquired:
                 return 0
+            release_waiting_orders(db)
             activation = db.get(RecoveryActivation, 1)
             if not activation:
                 return 0

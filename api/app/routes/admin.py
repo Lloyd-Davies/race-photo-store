@@ -22,10 +22,14 @@ from app.communication_queue import enqueue_communication_after_commit
 from app.admin_session import create_admin_session_tokens, verify_admin_session_token
 from app.deps import get_db, require_admin
 from app.event_access import hash_event_password
+from app.photo_identity import (
+    deleted_photo_ids, discard_upload, file_checksum, is_deleted_content, remove_photos,
+)
 from app.rate_limit import enforce_rate_limit
 from app.schemas import (
     AdminCheckoutSettingsUpdate,
     AdminEventOut,
+    EventPhotoSummaryOut,
     AdminLoginRequest,
     AdminEmailConfigOut,
     AdminEmailTestRequest,
@@ -74,6 +78,7 @@ from app.schemas import (
     IngestResult,
     UpdateEventRequest,
 )
+from photostore.attention import copy_is_stalled
 from photostore.celery_app import celery_app
 from photostore.config import settings
 from photostore.delivery import ensure_delivery_for_order
@@ -95,8 +100,9 @@ from photostore.storage import (
     get_proof_storage_backend_name,
     get_zip_storage_backend,
     get_zip_storage_backend_name,
+    server_file_sizes,
 )
-from app.fulfillment import confirm_payment
+from app.fulfillment import confirm_payment, release_refunded_order
 from app.order_activity import record_order_activity
 from app.stripe_event_store import store_stripe_event
 from app.stripe_pricing_queue import enqueue_order_pricing_sync_after_commit
@@ -350,6 +356,9 @@ def _to_admin_order_out(order: Order, item_count: int, delivery: Delivery | None
         zip_status=delivery.zip_status if delivery else None,
         zip_expires_at=delivery.zip_expires_at if delivery else None,
         zip_error=delivery.zip_error if delivery else None,
+        originals_waiting_since=order.originals_waiting_since,
+        refund_hold=bool(order.originals_waiting_since
+                         and (order.stripe_amount_refunded_pence or order.refunds)),
     )
 
 
@@ -808,17 +817,30 @@ def list_admin_events(db: Session = Depends(get_db)) -> list[AdminEventOut]:
     """Return all events regardless of public visibility, newest first by ID."""
     app_settings = get_app_settings(db)
     events = db.query(Event).order_by(Event.id.desc()).all()
+    photo_counts = {
+        event_id: (total, missing)
+        for event_id, total, missing in db.query(
+            Photo.event_id,
+            func.count(Photo.id),
+            func.count(Photo.id).filter(Photo.state == PhotoState.MISSING),
+        ).group_by(Photo.event_id)
+    }
+    order_counts = dict(
+        db.query(Photo.event_id, func.count(func.distinct(OrderItem.order_id)))
+        .join(OrderItem, OrderItem.photo_id == Photo.id)
+        .group_by(Photo.event_id)
+        .all()
+    )
+    bib_counts = dict(
+        db.query(Photo.event_id, func.count(func.distinct(PhotoTag.photo_id)))
+        .join(PhotoTag, PhotoTag.photo_id == Photo.id)
+        .filter(PhotoTag.tag_type == "bib")
+        .group_by(Photo.event_id)
+        .all()
+    )
     result: list[AdminEventOut] = []
     for event in events:
-        photo_count = db.query(Photo).filter(Photo.event_id == event.id).count()
-        order_count = (
-            db.query(Order)
-            .join(OrderItem, OrderItem.order_id == Order.id)
-            .join(Photo, Photo.id == OrderItem.photo_id)
-            .filter(Photo.event_id == event.id)
-            .distinct()
-            .count()
-        )
+        photo_count, missing_original_count = photo_counts.get(event.id, (0, 0))
         result.append(
             AdminEventOut(
                 id=event.id,
@@ -836,10 +858,60 @@ def list_admin_events(db: Session = Depends(get_db)) -> list[AdminEventOut]:
                 currency=app_settings.currency,
                 cover_url=_event_cover_url(event),
                 photo_count=photo_count,
-                order_count=order_count,
+                order_count=order_counts.get(event.id, 0),
+                missing_original_count=missing_original_count,
+                bib_photo_count=bib_counts.get(event.id, 0),
             )
         )
     return result
+
+
+@router.get(
+    "/events/{event_id}/photo-summary",
+    response_model=EventPhotoSummaryOut,
+    dependencies=[Depends(require_admin)],
+)
+def get_event_photo_summary(event_id: int, db: Session = Depends(get_db)) -> EventPhotoSummaryOut:
+    event = db.query(Event).filter(Event.id == event_id).first()
+    if not event:
+        raise HTTPException(404, "Event not found")
+
+    photos = db.query(
+        Photo.proof_path, Photo.original_path, Photo.state, Photo.preview_width, Photo.captured_at
+    ).filter(Photo.event_id == event_id).all()
+    previews = server_file_sizes("proofs", event.slug)
+    originals = server_file_sizes("originals", event.slug)
+    # A file absent from this server may still be held remotely, so only the
+    # local backends can treat absence on disk as a missing photo.
+    previews_local = get_proof_storage_backend_name() == "local"
+    originals_local = get_original_storage_backend_name() == "local"
+    captured = [photo.captured_at for photo in photos if photo.captured_at]
+
+    return EventPhotoSummaryOut(
+        photo_count=len(photos),
+        missing_preview_count=sum(
+            photo.proof_path not in previews and (previews_local or photo.preview_width is None)
+            for photo in photos
+        ),
+        missing_original_count=sum(
+            photo.state == PhotoState.MISSING
+            or (
+                photo.state == PhotoState.READY
+                and originals_local
+                and photo.original_path not in originals
+            )
+            for photo in photos
+        ),
+        bib_photo_count=db.query(func.count(func.distinct(PhotoTag.photo_id)))
+        .join(Photo, Photo.id == PhotoTag.photo_id)
+        .filter(Photo.event_id == event_id, PhotoTag.tag_type == "bib")
+        .scalar(),
+        untimed_photo_count=len(photos) - len(captured),
+        first_captured_at=min(captured, default=None),
+        last_captured_at=max(captured, default=None),
+        preview_bytes=sum(previews.values()),
+        original_bytes=sum(originals.values()),
+    )
 
 
 @router.post("/events", response_model=EventCreatedOut, dependencies=[Depends(require_admin)])
@@ -862,6 +934,7 @@ def create_event(req: CreateEventRequest, db: Session = Depends(get_db)) -> Even
         access_password_hash=(hash_event_password(access_secret) if req.is_password_protected and access_secret else None),
         access_hint=(req.access_hint if req.is_password_protected else None),
         photo_price_pence=req.photo_price_pence,
+        status=req.status,
     )
     db.add(event)
     db.commit()
@@ -1412,15 +1485,16 @@ def update_checkout_settings(
     dependencies=[Depends(require_admin)],
 )
 def get_photo_ids(event_id: int, db: Session = Depends(get_db)) -> PhotoIdsOut:
-    """Return all photo_id stems already stored for this event.
+    """Return all photo_id stems the desktop app should treat as already sent.
 
-    Used by the preprocessor deploy worker to skip photos already uploaded.
+    Includes the numbers of deleted photos. Whether such a number now holds a
+    different picture is decided by checksum, when it is verified or uploaded.
     """
     event = db.query(Event).filter(Event.id == event_id).first()
     if not event:
         raise HTTPException(404, "Event not found")
     ids = [row[0] for row in db.query(Photo.id).filter(Photo.event_id == event_id).all()]
-    return PhotoIdsOut(photo_ids=ids)
+    return PhotoIdsOut(photo_ids=[*ids, *sorted(deleted_photo_ids(event_id, db) - set(ids))])
 
 
 @router.post('/events/{event_id}/photos/verify', response_model=PhotoVerificationResult,
@@ -1431,8 +1505,14 @@ def verify_photo(event_id: int, payload: PhotoVerificationRequest,
         raise HTTPException(404, 'Event not found')
     photo = db.query(Photo).filter(Photo.id == payload.photo_id, Photo.event_id == event_id).first()
     if photo is None:
-        return PhotoVerificationResult(status='missing')
+        # Nothing is left to do for a deleted photo, which the app knows as "matching".
+        deleted = is_deleted_content(event_id, payload.kind, payload.expected_sha256, db)
+        return PhotoVerificationResult(status='matching' if deleted else 'missing')
     if payload.kind == 'original' and photo.state != PhotoState.READY:
+        if photo.hidden_until_original and is_deleted_content(event_id, 'original', payload.expected_sha256, db):
+            # Its preview was remade, but this is the deleted picture after all.
+            remove_photos(event_id, [photo], db, original_sha256=payload.expected_sha256.lower())
+            return PhotoVerificationResult(status='matching')
         return PhotoVerificationResult(status='missing')
     key = photo.proof_path if payload.kind == 'proof' else photo.original_path
     try:
@@ -1479,7 +1559,9 @@ def get_photo_upload_status(
     if requested:
         query = query.filter(Photo.id.in_(requested))
     records = {photo.id: photo for photo in query.all()}
-    output_ids = requested or sorted(records)
+    deleted = deleted_photo_ids(event_id, db) - set(records)
+    # Listed as present so the desktop app compares checksums instead of sending them.
+    output_ids = requested or sorted({*records, *deleted})
     storage_root = Path(settings.STORAGE_ROOT)
 
     statuses: list[PhotoUploadStatusOut] = []
@@ -1496,9 +1578,9 @@ def get_photo_upload_status(
         statuses.append(
             PhotoUploadStatusOut(
                 photo_id=photo_id,
-                record_exists=photo is not None,
-                proof_file_exists=(storage_root / proof_rel).exists(),
-                original_file_exists=(storage_root / original_rel).exists(),
+                record_exists=photo is not None or photo_id in deleted,
+                proof_file_exists=photo_id in deleted or (storage_root / proof_rel).exists(),
+                original_file_exists=photo_id in deleted or (storage_root / original_rel).exists(),
                 state=photo.state.value if photo is not None and photo.state else None,
             )
         )
@@ -1515,7 +1597,9 @@ def _migration_out(
             asset_type=asset_type,
             status=AssetMigrationStatus.NOT_STARTED,
         )
-    return EventAssetMigrationOut.model_validate(migration)
+    out = EventAssetMigrationOut.model_validate(migration)
+    out.stalled = copy_is_stalled(migration)
+    return out
 
 
 @router.get(
@@ -1564,7 +1648,7 @@ def _queue_asset_migration(
     if migration and migration.status in {
         AssetMigrationStatus.QUEUED,
         AssetMigrationStatus.RUNNING,
-    }:
+    } and not copy_is_stalled(migration):
         raise HTTPException(409, f"{asset_type.value.title()} migration is already active")
 
     if asset_type == AssetType.ORIGINALS:
@@ -1592,6 +1676,9 @@ def _queue_asset_migration(
     migration.started_at = None
     migration.completed_at = None
     migration.error = None
+    migration.last_photo_id = None
+    migration.heartbeat_at = datetime.now(timezone.utc)
+    migration.needs_recheck = False
     db.commit()
     db.refresh(migration)
 
@@ -1687,7 +1774,7 @@ def delete_event(
 ) -> DeleteEventResult:
     """Delete an event and all associated DB rows.
 
-    Guards against events that have PAID orders unless force=True.
+    Guards against events with paid, completed or expired orders unless force=True.
     Set delete_files=True to also remove local and migrated/remote photo assets.
     """
     event = db.query(Event).filter(Event.id == event_id).with_for_update().first()
@@ -1703,20 +1790,24 @@ def delete_event(
         ).all()
     }
     if any(row.status in {AssetMigrationStatus.QUEUED, AssetMigrationStatus.RUNNING}
-           for row in migrations.values()):
+           and not copy_is_stalled(row) for row in migrations.values()):
         raise HTTPException(409, "Wait for active storage migrations before deleting this event")
 
     # Subquery for all photo IDs in this event — keeps filtering in the DB,
     # avoiding materialising a potentially huge list in Python memory.
     photo_subq = db.query(Photo.id).filter(Photo.event_id == event_id).scalar_subquery()
 
-    # Count paid orders that reference photos in this event
+    # Completed orders move from PAID to READY, and expired ones can be restored,
+    # so count every order except those where payment never completed.
     orders_affected = (
         db.query(Order)
         .join(OrderItem, OrderItem.order_id == Order.id)
         .filter(
             OrderItem.photo_id.in_(photo_subq),
-            Order.status == OrderStatus.PAID,
+            or_(
+                Order.paid_at.is_not(None),
+                Order.status.not_in([OrderStatus.PENDING, OrderStatus.FAILED]),
+            ),
         )
         .distinct()
         .count()
@@ -1827,6 +1918,7 @@ def ingest_photos(event_id: int, db: Session = Depends(get_db)) -> IngestResult:
 
     ingested = 0
     skipped = 0
+    deleted = deleted_photo_ids(event_id, db)
 
     for filepath in sorted(proofs_dir.glob("*.jpg")):
         photo_id = filepath.stem
@@ -1839,8 +1931,14 @@ def ingest_photos(event_id: int, db: Session = Depends(get_db)) -> IngestResult:
                 existing.preview_height = height
             skipped += 1
             continue
-
         original = storage_root / "originals" / event.slug / f"{photo_id}.jpg"
+        if deleted and (
+            is_deleted_content(event_id, "proof", file_checksum(filepath), db)
+            or (original.exists() and is_deleted_content(event_id, "original", file_checksum(original), db))
+        ):
+            skipped += 1
+            continue
+
         state = PhotoState.READY if original.exists() else PhotoState.MISSING
         captured_at = _extract_captured_at(original)
         if captured_at is None:
@@ -1857,6 +1955,8 @@ def ingest_photos(event_id: int, db: Session = Depends(get_db)) -> IngestResult:
                 state=state,
                 preview_width=preview_width,
                 preview_height=preview_height,
+                is_hidden=photo_id in deleted and state == PhotoState.MISSING,
+                hidden_until_original=photo_id in deleted and state == PhotoState.MISSING,
             )
         )
         ingested += 1
@@ -1880,6 +1980,10 @@ def upload_bib_tags(
         raise HTTPException(404, "Event not found")
 
     added = 0
+    skipped_ids: set[str] = set()
+    # Bibs corrected by hand must survive a repeat automatic upload.
+    edited = {row[0] for row in db.query(Photo.id).filter(
+        Photo.event_id == event_id, Photo.bibs_edited.is_(True))}
     requested_photo_ids = {entry.photo_id for entry in req.tags if entry.photo_id}
     if requested_photo_ids:
         valid_photo_ids = {
@@ -1893,7 +1997,8 @@ def upload_bib_tags(
                 .all()
             )
         }
-        missing_photo_ids = sorted(requested_photo_ids - valid_photo_ids)
+        skipped_ids = (deleted_photo_ids(event_id, db) & requested_photo_ids) - valid_photo_ids
+        missing_photo_ids = sorted(requested_photo_ids - valid_photo_ids - skipped_ids)
         if missing_photo_ids:
             preview = ", ".join(missing_photo_ids[:5])
             suffix = "" if len(missing_photo_ids) <= 5 else ", ..."
@@ -1908,14 +2013,14 @@ def upload_bib_tags(
     if req.replace:
         db.query(PhotoTag).filter(
             PhotoTag.photo_id.in_(
-                db.query(Photo.id).filter(Photo.event_id == event_id)
+                db.query(Photo.id).filter(Photo.event_id == event_id, Photo.bibs_edited.is_(False))
             ),
             PhotoTag.tag_type == "bib",
         ).delete(synchronize_session="fetch")
 
     for entry in req.tags:
         bib_value = entry.bib.strip()
-        if not bib_value:
+        if not bib_value or entry.photo_id in edited or entry.photo_id in skipped_ids:
             continue
 
         exists = (
@@ -1939,7 +2044,7 @@ def upload_bib_tags(
             added += 1
 
     db.commit()
-    return BibTagsResult(added=added)
+    return BibTagsResult(added=added, skipped_deleted=len(skipped_ids))
 
 
 @router.post(
@@ -2010,6 +2115,10 @@ def upload_photo(
             raise HTTPException(422, 'Upload size does not match expected nonempty file')
         if expected_sha256 is not None and not hmac.compare_digest(checksum.hexdigest(), expected_sha256.lower()):
             raise HTTPException(422, 'Upload checksum does not match expected file')
+        if discard_upload(event, existing, photo_id, kind, Path(tmp.name), checksum.hexdigest(), db):
+            # Accepted but not kept, so a batch upload carries on without this photo.
+            Path(tmp.name).unlink(missing_ok=True)
+            return PhotoUploadResult(photo_id=photo_id, kind=kind, size_bytes=size_bytes, created=False)
         object_key = f"{kind}s/{event.slug}/{photo_id}.jpg"
         try:
             asset_storage = get_proof_storage_backend() if kind == 'proof' else get_original_storage_backend()
@@ -2031,7 +2140,10 @@ def upload_photo(
     if kind == "proof":
         preview_width, preview_height = _extract_image_dimensions(dest_path)
         if existing is None:
+            reused_number = photo_id in deleted_photo_ids(event_id, db)
             db.add(Photo(
+                is_hidden=reused_number,
+                hidden_until_original=reused_number,
                 id=photo_id,
                 event_id=event_id,
                 proof_path=object_key,
@@ -2058,8 +2170,18 @@ def upload_photo(
         else:
             existing.original_path = object_key
             existing.state = PhotoState.READY
+            if existing.hidden_until_original:
+                existing.is_hidden = existing.hidden_until_original = False
             if captured_at:
                 existing.captured_at = captured_at
+
+    if asset_storage.is_local:
+        # Any cloud copy no longer matches this server until it is checked again.
+        db.query(EventAssetMigration).filter(
+            EventAssetMigration.event_id == event_id,
+            EventAssetMigration.asset_type == (AssetType.PROOFS if kind == "proof" else AssetType.ORIGINALS),
+            EventAssetMigration.needs_recheck.is_(False),
+        ).update({EventAssetMigration.needs_recheck: True}, synchronize_session=False)
 
     db.commit()
     return PhotoUploadResult(
@@ -2259,7 +2381,7 @@ def reset_delivery(
     req: AdminResetDeliveryRequest,
     db: Session = Depends(get_db),
 ) -> AdminOrderOut:
-    order = db.query(Order).filter(Order.id == order_id).first()
+    order = db.query(Order).filter(Order.id == order_id).with_for_update().first()
     if not order:
         raise HTTPException(404, "Order not found")
 
@@ -2280,11 +2402,23 @@ def reset_delivery(
             raise HTTPException(400, "max_downloads must be between 1 and 100")
         delivery.max_downloads = req.max_downloads
 
+    restored = order.status == OrderStatus.EXPIRED
+    if restored:
+        order.status = OrderStatus.READY
+        # Workers skip expired orders, so an interrupted build would otherwise
+        # stay BUILDING and block both the customer and a manual rebuild.
+        if delivery.zip_status == DeliveryZipStatus.BUILDING:
+            delivery.zip_status = DeliveryZipStatus.NOT_REQUESTED
+
     record_order_activity(
         db,
         order_id=order_id,
         action="DELIVERY_RESET",
-        message="Delivery access reset by admin",
+        message=(
+            "Expired order restored and delivery access reset by admin"
+            if restored
+            else "Delivery access reset by admin"
+        ),
         actor="admin",
         metadata={
             "rotate_token": req.rotate_token,
@@ -2295,7 +2429,7 @@ def reset_delivery(
     db.commit()
     db.refresh(delivery)
 
-    if settings.EMAIL_ENABLED and order.email:
+    if settings.EMAIL_ENABLED and order.email and not exclusion(order, db):
         comm = Communication(
             order_id=order_id,
             kind=CommunicationKind.DELIVERY_RESET,
@@ -2327,6 +2461,40 @@ def reset_delivery(
 
     item_count = db.query(OrderItem).filter(OrderItem.order_id == order_id).count()
 
+    return _to_admin_order_out(order, item_count, delivery)
+
+
+@router.post(
+    "/orders/{order_id}/release",
+    response_model=AdminOrderOut,
+    dependencies=[Depends(require_admin)],
+)
+def release_order_after_refund(order_id: int, db: Session = Depends(get_db)) -> AdminOrderOut:
+    """Send a waiting order that automatic release skips because of a refund."""
+    order = db.query(Order).filter(Order.id == order_id).with_for_update().first()
+    if not order:
+        raise HTTPException(404, "Order not found")
+    if not order.originals_waiting_since:
+        raise HTTPException(409, "This order is not waiting for photos")
+    if not exclusion(order, db):
+        raise HTTPException(409, "This order has no refund. It is sent automatically once its photos are uploaded")
+    released, communication_id = release_refunded_order(order, db)
+    if not released:
+        raise HTTPException(409, "Order access is unavailable; review the order")
+    record_order_activity(
+        db,
+        order_id=order_id,
+        action="ORDER_RELEASED",
+        message="Order released by admin after a refund",
+        actor="admin",
+    )
+    db.commit()
+    if communication_id:
+        enqueue_communication_after_commit(
+            db, communication_id=communication_id, order_id=order_id, actor="admin",
+        )
+    item_count = db.query(OrderItem).filter(OrderItem.order_id == order_id).count()
+    delivery = db.query(Delivery).filter(Delivery.order_id == order_id).first()
     return _to_admin_order_out(order, item_count, delivery)
 
 
@@ -2375,6 +2543,8 @@ def rebuild_order_zip(order_id: int, db: Session = Depends(get_db)) -> AdminOrde
         raise HTTPException(409, "Order is not paid yet")
     if exclusion(order, db):
         raise HTTPException(409, "Order access is unavailable; review access or refunds")
+    if order.originals_waiting_since:
+        raise HTTPException(409, "This order is waiting for full-size photos to be uploaded")
 
     delivery = ensure_delivery_for_order(order, db)
     if delivery.zip_status == DeliveryZipStatus.BUILDING:
@@ -2441,6 +2611,8 @@ def send_communication(
         raise HTTPException(404, "Order not found")
     if not order.email:
         raise HTTPException(409, "Order has no email address")
+    if order.originals_waiting_since and req.kind != CommunicationKind.ORDER_CONFIRMED:
+        raise HTTPException(409, "This order is waiting for full-size photos to be uploaded")
 
     subject_map = {
         CommunicationKind.ORDER_CONFIRMED: "Your order is confirmed",

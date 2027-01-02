@@ -402,7 +402,7 @@ def test_get_public_proof_cacheable(client, test_event, test_photos):
     assert resp.status_code == 200
     assert resp.headers["X-Accel-Redirect"].endswith(f"/{test_event.slug}/{photo_id}.jpg")
     assert resp.headers["Content-Type"] == "image/jpeg"
-    assert resp.headers["Cache-Control"] == "public, max-age=2592000, immutable"
+    assert resp.headers["Cache-Control"] == "public, max-age=3600"
 
 
 def test_get_public_proof_legacy_id_alias(client, test_event, test_photos):

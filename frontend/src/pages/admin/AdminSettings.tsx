@@ -1,9 +1,46 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Mail, CheckCircle, XCircle, Loader2, CreditCard, Settings2, Globe2 } from 'lucide-react'
 import Button from '../../components/Button'
 import { fetchAdminSettings, sendTestEmail, updateCheckoutSettings } from '../../api/adminSettings'
+import { fetchAlertSettings, updateAlertSettings } from '../../api/adminReports'
 import { formatMoney } from '../../utils/money'
+
+function AlertSettingsPanel() {
+  const qc = useQueryClient()
+  const { data, isLoading, error } = useQuery({ queryKey: ['admin-alert-settings'], queryFn: fetchAlertSettings })
+  const [email, setEmail] = useState('')
+  useEffect(() => { if (data) setEmail(data.alert_email ?? '') }, [data])
+  const save = useMutation({
+    mutationFn: () => updateAlertSettings(email.trim()),
+    onSuccess: (next) => qc.setQueryData(['admin-alert-settings'], next),
+  })
+  useEffect(() => {
+    if (!isLoading && window.location.hash === '#alerts') document.getElementById('alerts')?.scrollIntoView?.()
+  }, [isLoading])
+
+  return (
+    <form id="alerts" onSubmit={(e) => { e.preventDefault(); save.mutate() }}
+      className="bg-surface-900 border border-surface-700 rounded-xl p-5">
+      <h2 className="text-sm font-semibold text-content">Problem alerts</h2>
+      <p className="mt-1 max-w-prose text-sm text-content-muted">
+        Get one email when something new goes wrong, such as a failed ZIP, a bounced email or a missing photo.
+        Problems that often fix themselves are given time first.
+      </p>
+      <label htmlFor="alert-email" className="mt-4 block text-xs text-content-muted">Send alerts to</label>
+      <div className="mt-1 flex gap-2">
+        <input id="alert-email" type="email" value={email} disabled={!data}
+          onChange={(e) => { setEmail(e.target.value); save.reset() }} placeholder="Leave empty for no alerts"
+          className="min-w-0 flex-1 bg-surface-800 border border-surface-600 rounded-md text-sm text-content px-3 py-2 focus:outline-none focus:ring-1 focus:ring-sky-500 placeholder:text-content-muted" />
+        <Button type="submit" size="sm" loading={save.isPending} disabled={!data || email.trim() === (data.alert_email ?? '')}>Save</Button>
+      </div>
+      {data && !data.email_enabled && <p className="mt-2 text-xs text-amber-800 dark:text-amber-400">Email is switched off on this server, so nothing will be sent.</p>}
+      {(error || save.error) && <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-400">{((error || save.error) as Error).message}</p>}
+      {save.isSuccess && <p role="status" className="mt-2 text-xs text-green-700 dark:text-green-400">Saved.</p>}
+    </form>
+  )
+}
 
 export default function AdminSettings() {
   const qc = useQueryClient()
@@ -57,7 +94,12 @@ export default function AdminSettings() {
 
   return (
     <div className="max-w-4xl space-y-6">
-      <h1 className="text-lg font-bold text-content">Settings</h1>
+      <div>
+        <h1 className="text-lg font-bold text-content">Settings</h1>
+        <Link to="/admin/storage" className="mt-1 inline-block text-sm text-sky-700 underline dark:text-sky-400 md:hidden">Cloud storage</Link>
+      </div>
+
+      <AlertSettingsPanel />
 
       <div className="bg-surface-900 border border-surface-700 rounded-xl p-5 space-y-4">
         <div className="flex items-center gap-2 mb-1">
@@ -118,7 +160,7 @@ export default function AdminSettings() {
               </span>
             </div>
             {checkoutMut.error && (
-              <p className="text-xs text-red-400">{(checkoutMut.error as Error).message}</p>
+              <p className="text-xs text-red-700 dark:text-red-400">{(checkoutMut.error as Error).message}</p>
             )}
           </>
         )}
@@ -131,10 +173,10 @@ export default function AdminSettings() {
         </div>
         {settings && (
           <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-            <dt className="text-content-muted">STRIPE_SECRET_KEY</dt>
-            <dd>{settings.stripe_secret_key_set ? <span className="text-green-400">set</span> : <span className="text-red-400">not set</span>}</dd>
-            <dt className="text-content-muted">STRIPE_WEBHOOK_SECRET</dt>
-            <dd>{settings.stripe_webhook_secret_set ? <span className="text-green-400">set</span> : <span className="text-red-400">not set</span>}</dd>
+            <dt className="break-all text-content-muted">STRIPE_SECRET_KEY</dt>
+            <dd>{settings.stripe_secret_key_set ? <span className="text-green-700 dark:text-green-400">set</span> : <span className="text-red-700 dark:text-red-400">not set</span>}</dd>
+            <dt className="break-all text-content-muted">STRIPE_WEBHOOK_SECRET</dt>
+            <dd>{settings.stripe_webhook_secret_set ? <span className="text-green-700 dark:text-green-400">set</span> : <span className="text-red-700 dark:text-red-400">not set</span>}</dd>
             <dt className="text-content-muted">PUBLIC_BASE_URL</dt>
             <dd className="text-content">{settings.public_base_url || <em className="text-content-muted">not set</em>}</dd>
             <dt className="text-content-muted">Price source</dt>
@@ -176,9 +218,9 @@ export default function AdminSettings() {
             <dt className="text-content-muted">EMAIL_ENABLED</dt>
             <dd className="font-medium">
               {config.email_enabled ? (
-                <span className="text-green-400">true</span>
+                <span className="text-green-700 dark:text-green-400">true</span>
               ) : (
-                <span className="text-red-400">false</span>
+                <span className="text-red-700 dark:text-red-400">false</span>
               )}
             </dd>
 
@@ -188,9 +230,9 @@ export default function AdminSettings() {
             <dt className="text-content-muted">BREVO_API_KEY</dt>
             <dd className="font-medium">
               {config.brevo_key_set ? (
-                <span className="text-green-400">set</span>
+                <span className="text-green-700 dark:text-green-400">set</span>
               ) : (
-                <span className="text-red-400">not set</span>
+                <span className="text-red-700 dark:text-red-400">not set</span>
               )}
             </dd>
 
@@ -236,8 +278,8 @@ export default function AdminSettings() {
             <div
               className={`flex items-start gap-2 rounded-lg px-3 py-2 text-sm border ${
                 result.sent
-                  ? 'bg-green-500/10 border-green-500/20 text-green-300'
-                  : 'bg-red-500/10 border-red-500/20 text-red-300'
+                  ? 'bg-green-500/10 border-green-500/20 text-green-700 dark:text-green-300'
+                  : 'bg-red-500/10 border-red-500/20 text-red-700 dark:text-red-300'
               }`}
             >
               {result.sent ? <CheckCircle size={16} className="shrink-0 mt-0.5" /> : <XCircle size={16} className="shrink-0 mt-0.5" />}

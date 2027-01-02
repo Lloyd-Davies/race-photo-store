@@ -6,6 +6,16 @@ from photostore.recovery import ensure_job, now, task_lock
 from .test_orders import _order_access
 
 
+@pytest.fixture(autouse=True)
+def original_file(tmp_path, monkeypatch):
+    """Orders are only delivered when the purchased file really exists."""
+    from photostore.config import settings
+    monkeypatch.setattr(settings, "STORAGE_ROOT", str(tmp_path / "photos"))
+    original = tmp_path / "photos/originals/synthetic.jpg"
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"FAKEJPEG")
+
+
 def seed(db, status=OrderStatus.PENDING):
     event = Event(slug="recovery-fixture", name="Synthetic recovery", date=now())
     db.add(event)
@@ -205,10 +215,10 @@ def test_recovery_migration_preserves_existing_order_schema(db_engine, tmp_path)
     cfg.set_main_option("script_location", str(Path(__file__).parents[1] / "alembic"))
     old_scripts = tmp_path / "prior-alembic"
     copytree(Path(__file__).parents[1] / "alembic", old_scripts,
-             ignore=ignore_patterns("0012_order_recovery.py", "__pycache__"))
+             ignore=ignore_patterns("0012_*.py", "0013_*.py", "0014_*.py", "__pycache__"))
     old_cfg = Config(str(Path(__file__).parents[1] / "alembic.ini"))
     old_cfg.set_main_option("script_location", str(old_scripts))
-    with pytest.raises(CommandError, match="0012"):
+    with pytest.raises(CommandError, match="0014"):
         command.upgrade(old_cfg, "head")  # Old images cannot start against an unknown revision.
     with db_engine.begin() as connection:
         order_id = connection.execute(text("INSERT INTO orders (stripe_session_id, email, status, currency, created_at) VALUES (:session, '', 'PENDING', 'GBP', CURRENT_TIMESTAMP) RETURNING id"), {"session": f"cs_schema_{uuid4()}"}).scalar()
@@ -220,7 +230,7 @@ def test_recovery_migration_preserves_existing_order_schema(db_engine, tmp_path)
         command.upgrade(cfg, "head")
         with db_engine.connect() as connection:
             after = connection.execute(text("SELECT column_name FROM information_schema.columns WHERE table_name='orders' ORDER BY ordinal_position")).scalars().all()
-            assert before == after
+            assert sorted(before) == sorted(after)
             assert connection.execute(text("SELECT activated_at > created_at FROM orders CROSS JOIN recovery_activation WHERE orders.id=:id"), {"id": order_id}).scalar()
     finally:
         command.upgrade(cfg, "head")

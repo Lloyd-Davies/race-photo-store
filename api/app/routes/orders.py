@@ -112,6 +112,7 @@ def _order_out(order: Order, delivery: Delivery | None, db: Session) -> OrderOut
     return OrderOut(
         id=order.id,
         status=order.status,
+        awaiting_originals=order.originals_waiting_since is not None,
         recovery_pending=db.query(RecoveryJob.id).filter_by(order_id=order.id, status="PENDING").first() is not None,
         recovery_needs_review=db.query(RecoveryJob.id).filter_by(order_id=order.id, status="REVIEW").first() is not None,
         download_url=zip_state.download_url,
@@ -221,6 +222,8 @@ def prepare_order_zip(
         raise HTTPException(410, "Order access has expired")
     if order.status == OrderStatus.FAILED:
         raise HTTPException(409, "Order is not available")
+    if order.originals_waiting_since:
+        raise HTTPException(409, "Full-size photos are still being uploaded. We will email you when they are ready.")
     if order.status == OrderStatus.PAID:
         order.status = OrderStatus.READY
 

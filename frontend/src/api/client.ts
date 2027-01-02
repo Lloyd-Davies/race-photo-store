@@ -4,6 +4,17 @@ const ADMIN_ACCESS_TOKEN_KEY = 'adminAccessToken'
 
 const BASE = '/api'
 
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly detail?: unknown,
+  ) {
+    super(`${status}: ${message}`)
+    this.name = 'ApiError'
+  }
+}
+
 function getHeaders(extra?: HeadersInit, json = true): Headers {
   const h = new Headers(extra)
   if (json) h.set('Content-Type', 'application/json')
@@ -20,11 +31,15 @@ async function request<T>(path: string, init?: RequestInit, jsonHeaders = true):
 
   if (!res.ok) {
     let detail = res.statusText
+    let structuredDetail: unknown
 
     try {
       const body = await res.json()
+      structuredDetail = body?.detail
       if (typeof body?.detail === 'string' && body.detail.trim()) {
         detail = body.detail
+      } else if (typeof body?.detail?.message === 'string' && body.detail.message.trim()) {
+        detail = body.detail.message
       }
     } catch {
       const text = await res.text().catch(() => '')
@@ -37,7 +52,7 @@ async function request<T>(path: string, init?: RequestInit, jsonHeaders = true):
       detail = 'Unauthorized'
     }
 
-    throw new Error(`${res.status}: ${detail}`)
+    throw new ApiError(res.status, detail, structuredDetail)
   }
 
   return res.json() as Promise<T>
@@ -50,6 +65,12 @@ export const apiPost = <T>(path: string, body?: unknown, headers?: HeadersInit) 
   request<T>(path, {
     method: 'POST',
     headers,
+    body: JSON.stringify(body),
+  })
+
+export const apiPut = <T>(path: string, body?: unknown) =>
+  request<T>(path, {
+    method: 'PUT',
     body: JSON.stringify(body),
   })
 

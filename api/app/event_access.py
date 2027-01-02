@@ -49,6 +49,17 @@ def verify_event_password(password: str, stored_hash: str | None) -> bool:
     return hmac.compare_digest(digest, digest_hex)
 
 
+def _sign_payload(payload: dict, secret: str) -> str:
+    payload_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    payload_b64 = base64.urlsafe_b64encode(payload_bytes).decode("ascii").rstrip("=")
+    signature = hmac.new(
+        secret.encode("utf-8"),
+        payload_b64.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{payload_b64}.{signature}"
+
+
 def create_event_access_token(event_id: int) -> tuple[str, datetime]:
     secret = _event_access_secret()
     if not secret:
@@ -60,30 +71,43 @@ def create_event_access_token(event_id: int) -> tuple[str, datetime]:
         "exp": int(expires_at.timestamp()),
     }
 
-    payload_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    payload_b64 = base64.urlsafe_b64encode(payload_bytes).decode("ascii").rstrip("=")
+    return _sign_payload(payload, secret), expires_at
 
-    signature = hmac.new(
-        secret.encode("utf-8"),
-        payload_b64.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
 
-    return f"{payload_b64}.{signature}", expires_at
+def create_admin_preview_token(event_id: int) -> str:
+    """Let admin <img> tags load drafts and hidden photos, which cannot send headers.
+
+    The expiry is rounded so image URLs stay stable while an admin is editing.
+    """
+    secret = _event_access_secret()
+    if not secret:
+        raise ValueError("ADMIN_SESSION_SECRET or ADMIN_TOKEN must be configured")
+    hour = 3600
+    expires = (int(datetime.now(timezone.utc).timestamp()) // hour + 2) * hour
+    return _sign_payload({"event_id": event_id, "exp": expires, "admin": True}, secret)
+
+
+def verify_admin_preview_token(token: str | None, event_id: int) -> bool:
+    payload = _valid_payload(token, event_id)
+    return payload is not None and payload.get("admin") is True
 
 
 def verify_event_access_token(token: str | None, event_id: int) -> bool:
+    return _valid_payload(token, event_id) is not None
+
+
+def _valid_payload(token: str | None, event_id: int) -> dict | None:
     if not token:
-        return False
+        return None
 
     secret = _event_access_secret()
     if not secret:
-        return False
+        return None
 
     try:
         payload_b64, sent_signature = token.split(".", 1)
     except ValueError:
-        return False
+        return None
 
     expected_signature = hmac.new(
         secret.encode("utf-8"),
@@ -92,7 +116,7 @@ def verify_event_access_token(token: str | None, event_id: int) -> bool:
     ).hexdigest()
 
     if not hmac.compare_digest(expected_signature, sent_signature):
-        return False
+        return None
 
     try:
         padded = payload_b64 + "=" * ((4 - len(payload_b64) % 4) % 4)
@@ -101,9 +125,9 @@ def verify_event_access_token(token: str | None, event_id: int) -> bool:
         token_event_id = int(payload["event_id"])
         exp = int(payload["exp"])
     except Exception:
-        return False
+        return None
 
     if token_event_id != event_id:
-        return False
+        return None
 
-    return datetime.now(timezone.utc).timestamp() <= exp
+    return payload if datetime.now(timezone.utc).timestamp() <= exp else None

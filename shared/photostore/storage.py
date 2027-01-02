@@ -1,3 +1,4 @@
+import os
 import shutil
 import hashlib
 from typing import Protocol
@@ -15,6 +16,43 @@ def fingerprint_stream(stream) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
+def _etag_matches(path: Path, etag: str) -> bool:
+    """Compare with the MD5-based ETag of objects uploaded before checksums were stored.
+
+    Multipart ETags depend on the part size, which is boto3's 8 MiB default here.
+    An unrecognised ETag simply counts as a mismatch.
+    """
+    part_size = 8 * 1024 * 1024
+    with path.open("rb") as stream:
+        parts = [hashlib.md5(chunk) for chunk in iter(lambda: stream.read(part_size), b"")]
+    if "-" in etag:
+        combined = hashlib.md5(b"".join(part.digest() for part in parts)).hexdigest()
+        return etag == f"{combined}-{len(parts)}"
+    whole = hashlib.md5()
+    with path.open("rb") as stream:
+        while chunk := stream.read(part_size):
+            whole.update(chunk)
+    return etag == whole.hexdigest()
+
+
+def server_file_sizes(kind: str, slug: str) -> dict[str, int]:
+    """Map storage keys to sizes for one event folder, without a stat per photo row."""
+    try:
+        with os.scandir(Path(settings.STORAGE_ROOT) / kind / slug) as entries:
+            sizes = {}
+            for entry in entries:
+                if entry.name.endswith(".tmp"):
+                    continue  # An upload still being written.
+                try:
+                    if entry.is_file():
+                        sizes[f"{kind}/{slug}/{entry.name}"] = entry.stat().st_size
+                except FileNotFoundError:
+                    continue  # Removed while the folder was being read.
+            return sizes
+    except FileNotFoundError:
+        return {}
+
+
 class InvalidStorageKey(ValueError):
     pass
 
@@ -29,6 +67,7 @@ class StorageBackend(Protocol):
     def local_path(self, key: str) -> Path: ...
     def exists(self, key: str) -> bool: ...
     def fingerprint(self, key: str) -> tuple[int, str]: ...
+    def checksum(self, key: str) -> str: ...
     def download_to_file(self, key: str, destination: str | Path) -> None: ...
     def upload_file(
         self,
@@ -76,6 +115,9 @@ class LocalStorageBackend:
     def fingerprint(self, key: str) -> tuple[int, str]:
         with self.local_path(key).open('rb') as stream:
             return fingerprint_stream(stream)
+
+    def checksum(self, key: str) -> str:
+        return self.fingerprint(key)[1]
 
     def download_to_file(self, key: str, destination: str | Path) -> None:
         shutil.copy2(self.local_path(key), destination)
@@ -194,6 +236,17 @@ class R2StorageBackend:
         finally:
             body.close()
 
+    def checksum(self, key: str) -> str:
+        """The checksum recorded at upload, or a full read when there is none."""
+        try:
+            head = self.client.head_object(Bucket=self.bucket, Key=normalize_storage_key(key))
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            if code in {"404", "NoSuchKey", "NotFound"}:
+                raise FileNotFoundError(key) from exc
+            raise
+        return (head.get("Metadata") or {}).get("sha256") or self.fingerprint(key)[1]
+
     def upload_file(
         self,
         source: str | Path,
@@ -201,11 +254,30 @@ class R2StorageBackend:
         content_type: str | None = None,
     ) -> None:
         key = normalize_storage_key(key)
-        extra_args = {"ContentType": content_type} if content_type else None
-        if extra_args:
-            self.client.upload_file(str(source), self.bucket, key, ExtraArgs=extra_args)
-        else:
-            self.client.upload_file(str(source), self.bucket, key)
+        with Path(source).open("rb") as stream:
+            _, checksum = fingerprint_stream(stream)
+        extra_args = {"Metadata": {"sha256": checksum}}
+        if content_type:
+            extra_args["ContentType"] = content_type
+        self.client.upload_file(str(source), self.bucket, key, ExtraArgs=extra_args)
+
+    def matches(self, source: str | Path, key: str) -> bool:
+        """Whether the stored object has the same content as a local file."""
+        source = Path(source)
+        try:
+            head = self.client.head_object(Bucket=self.bucket, Key=normalize_storage_key(key))
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            if code in {"404", "NoSuchKey", "NotFound"}:
+                return False
+            raise
+        if head.get("ContentLength") != source.stat().st_size:
+            return False
+        stored = (head.get("Metadata") or {}).get("sha256")
+        if stored:
+            with source.open("rb") as stream:
+                return fingerprint_stream(stream)[1] == stored
+        return _etag_matches(source, (head.get("ETag") or "").strip('"'))
 
     def delete(self, key: str) -> None:
         key = normalize_storage_key(key)

@@ -6,7 +6,7 @@ export interface Event {
   name: string
   date: string
   location?: string
-  status: 'ACTIVE' | 'ARCHIVED'
+  status: 'DRAFT' | 'ACTIVE' | 'ARCHIVED'
   is_password_protected: boolean
   access_hint?: string
   public_until?: string
@@ -17,6 +17,20 @@ export interface Event {
   cover_url?: string | null
   photo_count?: number
   order_count?: number
+  missing_original_count?: number
+  bib_photo_count?: number
+}
+
+export interface EventPhotoSummary {
+  photo_count: number
+  missing_preview_count: number
+  missing_original_count: number
+  bib_photo_count: number
+  untimed_photo_count: number
+  first_captured_at?: string | null
+  last_captured_at?: string | null
+  preview_bytes: number
+  original_bytes: number
 }
 
 export interface Photo {
@@ -25,6 +39,7 @@ export interface Photo {
   captured_at?: string
   preview_width?: number | null
   preview_height?: number | null
+  original_pending?: boolean
 }
 
 export interface PhotoListResponse {
@@ -113,6 +128,8 @@ export interface EventAssetMigration {
   started_at?: string | null
   completed_at?: string | null
   error?: string | null
+  needs_recheck?: boolean
+  stalled?: boolean
 }
 
 export interface EventAssetMigrations {
@@ -131,6 +148,7 @@ export const createEvent = (body: {
   access_secret?: string
   access_hint?: string
   photo_price_pence?: number
+  status?: Event['status']
 }) =>
   apiPost<EventCreatedOut>('/admin/events', body)
 
@@ -140,7 +158,7 @@ export const updateEvent = (
     name?: string
     date?: string
     location?: string | null
-    status?: 'ACTIVE' | 'ARCHIVED'
+    status?: Event['status']
     public_until?: string | null
     archive_after?: string | null
     is_password_protected?: boolean
@@ -160,6 +178,9 @@ export const uploadEventCover = (eventId: number, file: File) => {
 
 export const clearEventCover = (eventId: number) =>
   apiDelete<EventCreatedOut>(`/admin/events/${eventId}/cover`)
+
+export const fetchEventPhotoSummary = (eventId: number) =>
+  apiGet<EventPhotoSummary>(`/admin/events/${eventId}/photo-summary`)
 
 export const ingestPhotos = (eventId: number) =>
   apiPost<IngestResult>(`/admin/events/${eventId}/ingest`)
