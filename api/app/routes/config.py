@@ -16,10 +16,14 @@ def get_site_config(db: Session = Depends(get_db)) -> dict:
     the api container; no image rebuild is needed.
     """
     app_settings = get_app_settings(db)
+    return {**public_branding(), "allow_stripe_promotion_codes": app_settings.allow_stripe_promotion_codes}
+
+
+def public_branding() -> dict:
     return {
+        "support_email": settings.SUPPORT_EMAIL or None,
         "site_name": settings.SITE_NAME,
         "site_tagline": settings.SITE_TAGLINE,
-        "allow_stripe_promotion_codes": app_settings.allow_stripe_promotion_codes,
         "seo_site_url": settings.SEO_SITE_URL,
         "seo_default_title": settings.SEO_DEFAULT_TITLE,
         "seo_title_template": settings.SEO_TITLE_TEMPLATE,

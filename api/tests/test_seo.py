@@ -143,6 +143,10 @@ def test_sitemap_contains_only_public_gallery_pages(client, db_session, test_eve
     assert response.headers["content-type"].startswith("application/xml")
     root = ElementTree.fromstring(response.content)
     locations = [node.text for node in root.findall("{*}url/{*}loc")]
+    assert locations == [f"{PRODUCTION_URL}/", f"{PRODUCTION_URL}/events/{test_event.slug}"]
+    home = client.get("/").text
+    for hidden in (private, expired, archived):
+        assert hidden.slug not in home
     assert f"{PRODUCTION_URL}/" in locations
     assert f"{PRODUCTION_URL}/events/{test_event.slug}" in locations
     assert not any("private-event" in url for url in locations)
@@ -244,14 +248,14 @@ def test_query_variants_use_clean_canonical_and_appropriate_robots(client, test_
     assert tracked.headers["x-robots-tag"] == "index, follow, max-image-preview:large"
 
 
-def test_homepage_metadata_survives_event_query_failure(client, db_session, monkeypatch):
+@pytest.mark.parametrize("path", ["/", "/sitemap.xml"])
+def test_discovery_outage_is_temporary(client, db_session, monkeypatch, path):
     monkeypatch.setattr(db_session, "query", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("db down")))
 
-    response = client.get("/")
-
-    assert response.status_code == 200
-    assert "Race Photos | Race and Event Photos" in response.text
-    assert "localhost" not in response.text
+    response = client.get(path)
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "300"
+    assert "noindex" in response.headers["x-robots-tag"]
 
 
 def test_manifest_uses_public_branding(client):
@@ -268,3 +272,44 @@ def test_api_and_download_responses_are_noindex(client):
 
     assert api_response.headers["x-robots-tag"] == "noindex, nofollow, noarchive"
     assert download_response.headers["x-robots-tag"] == "noindex, nofollow, noarchive"
+
+
+def test_crawler_groups(client):
+    general, images = client.get("/robots.txt").text.split("User-agent: Googlebot-Image\n")
+
+    def allowed(group, path):
+        matches = []
+        for action, rule in re.findall(r"^(Allow|Disallow): (\S+)", group, re.M):
+            pattern = re.escape(rule.rstrip("$")).replace(r"\*", ".*")
+            if re.match(pattern + ("$" if rule.endswith("$") else ""), path):
+                matches.append((len(rule), action == "Allow"))
+        return max(matches, default=(0, True))[1]
+
+    for path in ("/api/config", "/api/events", "/api/events/race", "/api/events/race/photos?page=1&page_size=60",
+                 "/api/events/race/photo-times?bib=12", "/proofs/race/a.jpg", "/covers/race.jpg"):
+        assert allowed(general, path), path
+        assert allowed(images, path) == path.startswith("/covers/")
+    for path in ("/api/config/private", "/api/events-other", "/api/events/race/unlock",
+                 "/api/events/race/photos/123/proof?token=sample", "/admin", "/api/admin", "/cart",
+                 "/orders/1", "/d/sample", "/api/orders/1"):
+        assert not allowed(general, path), path
+        assert not allowed(images, path), path
+
+
+def test_render_resources_are_not_indexable(client, test_event):
+    detail = f"/api/events/{test_event.slug}"
+    for path in ("/api/config", "/api/events", detail, detail + "/photos", detail + "/photo-times"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["x-robots-tag"] == "noindex, nofollow, noarchive"
+
+
+def test_snapshot_escapes_script_and_omits_access_fields(client, test_event):
+    test_event.name = "</script><script>alert(1)</script>"
+    test_event.access_hint = "excluded-hint"
+    html = client.get("/").text
+    assert test_event.name not in html
+    assert "excluded-hint" not in html
+    snapshot = json.loads(re.search(r'id="public-snapshot">(.*?)</script>', html).group(1))
+    assert snapshot["events"][0]["name"] == test_event.name
+    assert snapshot["config"]["site_name"] == "Race Photos"

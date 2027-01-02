@@ -31,6 +31,7 @@
     </script>
   </head>
   <body class="bg-surface-950 text-content antialiased">
+    <script type="application/json" id="public-snapshot">{{ snapshot | tojson }}</script>
     <div id="root">
       <main class="mx-auto max-w-5xl px-4 py-12">
         {% if page_kind == "home" %}
@@ -58,6 +59,6 @@
         {% endif %}
       </main>
     </div>
-    <script type="module" src="/assets/app.js"></script>
+    {% if page_kind not in ("unavailable", "not_found") %}<script type="module" src="/assets/app.js"></script>{% endif %}
   </body>
 </html>
