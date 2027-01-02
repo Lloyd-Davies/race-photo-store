@@ -18,6 +18,7 @@ export interface GalleryPage {
   page: number
   pages: number
   hidden_count: number
+  deleted_count: number
 }
 
 export type GalleryFilter = 'all' | 'hidden' | 'no_bib' | 'no_original'
@@ -38,3 +39,6 @@ export const setPhotoBibs = (eventId: number, photoId: string, bibs: string[]) =
 
 export const deletePhotos = (eventId: number, photoIds: string[]) =>
   apiPost<{ deleted: string[]; kept_with_orders: string[] }>(`${base(eventId)}/gallery/delete`, { photo_ids: photoIds })
+
+export const allowDeletedPhotos = (eventId: number) =>
+  apiPost<{ allowed: number }>(`${base(eventId)}/gallery/allow-deleted`)

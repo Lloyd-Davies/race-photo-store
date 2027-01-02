@@ -12,6 +12,15 @@ export function confirmResetDelivery(order: AdminOrder) {
   ].join('\n\n'))
 }
 
+export function confirmRelease(order: AdminOrder) {
+  return window.confirm([
+    `Send order #${order.id} to the customer now?`,
+    'They can download every photo that has been uploaded. Any full-size photo that is still missing will not open, '
+      + 'and this order will stop waiting for it.',
+    'If email is switched on, the customer will be told their photos are ready.',
+  ].join('\n\n'))
+}
+
 export function confirmExpireDelivery(order: AdminOrder) {
   return window.confirm(
     `Expire order #${order.id}?\n\nThe customer will lose access to their photos until you reset delivery.`,

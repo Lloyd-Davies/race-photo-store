@@ -10,6 +10,7 @@ import {
   fetchAdminOrderTimeline,
   fetchOrderCommunications,
   rebuildAdminOrderZip,
+  releaseAdminOrder,
   resetAdminOrderDelivery,
   sendAdminEmail,
   syncAdminOrderWithStripe,
@@ -18,7 +19,7 @@ import {
 } from '../../api/adminOrders'
 import type { OrderStatus } from '../../api/orders'
 import { formatMoney } from '../../utils/money'
-import { confirmExpireDelivery, confirmResetDelivery } from './orderActions'
+import { confirmExpireDelivery, confirmRelease, confirmResetDelivery } from './orderActions'
 
 const COMM_KINDS: CommunicationKind[] = ['ORDER_CONFIRMED', 'DOWNLOAD_READY', 'DELIVERY_RESET']
 
@@ -84,6 +85,15 @@ function OrderActions({ order }: Props) {
     },
   })
 
+  const releaseMut = useMutation({
+    mutationFn: () => releaseAdminOrder(order.id),
+    onSuccess: () => {
+      for (const key of ['admin-orders', 'admin-order', 'admin-order-timeline', 'admin-order-comms', 'admin-attention']) {
+        queryClient.invalidateQueries({ queryKey: [key] })
+      }
+    },
+  })
+
   const expireMut = useMutation({
     mutationFn: () => expireAdminOrderDelivery(order.id),
     onSuccess: () => {
@@ -102,7 +112,7 @@ function OrderActions({ order }: Props) {
     },
   })
 
-  const actionError = resetMut.error || rebuildMut.error || expireMut.error || syncMut.error
+  const actionError = releaseMut.error || resetMut.error || rebuildMut.error || expireMut.error || syncMut.error
 
   return (
     <>
@@ -128,6 +138,11 @@ function OrderActions({ order }: Props) {
             {copied ? 'Copied' : 'Copy link'}
           </Button>
         </>
+      )}
+      {order.refund_hold && (
+        <Button size="sm" onClick={() => { if (confirmRelease(order)) releaseMut.mutate() }} loading={releaseMut.isPending}>
+          Release order
+        </Button>
       )}
       <Button size="sm" onClick={() => { if (confirmResetDelivery(order)) resetMut.mutate() }} loading={resetMut.isPending}>
         <RotateCcw size={13} className="mr-1" />
@@ -233,7 +248,9 @@ export default function AdminOrderDetail() {
           {order.originals_waiting_since && (
             <p className="mb-4 rounded border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-content">
               Paid, and waiting for full-size photos since {new Date(order.originals_waiting_since).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}.
-              Once you upload them from the desktop app, the customer is emailed automatically.
+              {order.refund_hold
+                ? 'It has a refund, so it will not be sent automatically. Release it to send the photos that are uploaded.'
+                : 'Once you upload them from the desktop app, the customer is emailed automatically.'}
             </p>
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">

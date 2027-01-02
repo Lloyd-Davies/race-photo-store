@@ -8,20 +8,22 @@ const photo = (id: string, extra = {}) => ({
   photo_id: id, preview_url: `/p/${id}`, is_hidden: false, has_original: true, has_orders: false, bibs: [], ...extra,
 })
 const fetchMock = vi.fn()
+let listed: ReturnType<typeof photo>[]
 const sent = (path: string) => fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith(path) && init?.method)
   .map(([, init]) => JSON.parse(init.body))
 
 beforeEach(() => {
+  listed = [photo('a-1', { bibs: ['17'] }), photo('a-2', { has_orders: true, has_original: false })]
   vi.stubGlobal('fetch', fetchMock)
   HTMLDialogElement.prototype.showModal = function () { this.open = true }
   fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
     if (init?.method && url.endsWith('/visibility')) return new Response(JSON.stringify([photo('a-1', { is_hidden: true })]))
     if (init?.method && url.endsWith('/bibs')) return new Response(JSON.stringify(photo('a-1', { bibs: ['12'] })))
+    if (init?.method && url.endsWith('/allow-deleted')) return new Response(JSON.stringify({ allowed: 1 }))
     if (init?.method && url.endsWith('/delete')) return new Response(JSON.stringify({ deleted: ['a-1'], kept_with_orders: ['a-2'] }))
     if (url.includes('/gallery')) {
       return new Response(JSON.stringify({
-        photos: [photo('a-1', { bibs: ['17'] }), photo('a-2', { has_orders: true, has_original: false })],
-        total: 2, page: 1, pages: 1, hidden_count: 0,
+        photos: listed, total: listed.length, page: 1, pages: 1, hidden_count: 0, deleted_count: 1,
       }))
     }
     return new Response(JSON.stringify([{ id: 7, name: 'Sample Race' }]))
@@ -33,7 +35,7 @@ afterEach(() => { cleanup(); fetchMock.mockReset(); vi.unstubAllGlobals(); vi.re
 it('hides selected photos', async () => {
   fireEvent.click(await screen.findByLabelText('Select a-1'))
   fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
-  expect(await screen.findByText('1 photo hidden.')).toBeInTheDocument()
+  expect(await screen.findByText(/^1 photo hidden\./)).toBeInTheDocument()
   expect(sent('/gallery/visibility')).toEqual([{ photo_ids: ['a-1'], hidden: true }])
 })
 
@@ -68,4 +70,24 @@ it('does not offer to delete an ordered photo', async () => {
   expect(dialog.getByRole('button', { name: 'Delete' })).toBeDisabled()
   expect(dialog.getByRole('button', { name: 'Hide from gallery' })).toBeEnabled()
   expect(dialog.getByText('Full-size photo not uploaded')).toBeInTheDocument()
+})
+
+it('never deletes a picked photo that has left the page', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  fireEvent.click(await screen.findByLabelText('Select page'))
+  expect(screen.getByText('2 selected')).toBeInTheDocument()
+  fireEvent.click(screen.getByLabelText('Edit a-1'))
+  const dialog = within(screen.getByRole('dialog'))
+  fireEvent.change(dialog.getByLabelText('Bib numbers'), { target: { value: '12' } })
+  listed = listed.slice(1)
+  fireEvent.click(dialog.getByRole('button', { name: 'Save bib numbers' }))
+  expect(await screen.findByText('1 selected')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(sent('/gallery/delete')).toEqual([{ photo_ids: ['a-2'] }]))
+})
+
+it('can let deleted photos be uploaded again', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  fireEvent.click(await screen.findByRole('button', { name: 'Allow again' }))
+  expect(await screen.findByText(/can upload the deleted photos again/)).toBeInTheDocument()
 })

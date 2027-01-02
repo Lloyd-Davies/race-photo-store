@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ChevronLeft, ChevronRight, EyeOff, X } from 'lucide-react'
 import {
+  allowDeletedPhotos,
   deletePhotos,
   fetchAdminGallery,
   setPhotoBibs,
@@ -103,7 +104,7 @@ export default function AdminGallery() {
   const bib = params.get('bib') ?? ''
   const show = FILTERS.find((filter) => filter.value === params.get('show'))?.value ?? 'all'
   const [bibInput, setBibInput] = useState(bib)
-  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [picked, setSelected] = useState<Set<string>>(new Set())
   const [openId, setOpenId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -135,7 +136,8 @@ export default function AdminGallery() {
   const hideMut = useMutation({
     mutationFn: ({ ids, hidden }: { ids: string[]; hidden: boolean }) => setPhotosHidden(eventId, ids, hidden),
     onSuccess: (photos, { hidden }) => {
-      setNotice(`${plural(photos.length, 'photo')} ${hidden ? 'hidden' : 'shown'}.`)
+      setNotice(`${plural(photos.length, 'photo')} ${hidden
+        ? 'hidden. Saved copies of the preview can stay viewable for up to an hour.' : 'shown.'}`)
       setSelected(new Set())
       refresh()
     },
@@ -154,17 +156,23 @@ export default function AdminGallery() {
       refresh()
     },
   })
-  const busy = hideMut.isPending || bibMut.isPending || deleteMut.isPending
-  const actionError = hideMut.error || bibMut.error || deleteMut.error
+  const allowMut = useMutation({
+    mutationFn: () => allowDeletedPhotos(eventId),
+    onSuccess: () => { setNotice('The desktop app can upload the deleted photos again.'); refresh() },
+  })
+  const busy = hideMut.isPending || bibMut.isPending || deleteMut.isPending || allowMut.isPending
+  const actionError = hideMut.error || bibMut.error || deleteMut.error || allowMut.error
 
   const photos = data?.photos ?? []
+  // An edit can move a picked photo off this page; never act on one that is out of sight.
+  const selected = new Set(photos.map((photo) => photo.photo_id).filter((id) => picked.has(id)))
   const openIndex = photos.findIndex((photo) => photo.photo_id === openId)
   const openPhoto = photos[openIndex]
   const selectedIds = [...selected]
   const selectedPhotos = photos.filter((photo) => selected.has(photo.photo_id))
 
   function open(id: string | null) {
-    hideMut.reset(); bibMut.reset(); deleteMut.reset()
+    hideMut.reset(); bibMut.reset(); deleteMut.reset(); allowMut.reset()
     setOpenId(id)
   }
   function toggle(id: string) {
@@ -176,7 +184,7 @@ export default function AdminGallery() {
   }
   function confirmDelete(ids: string[]) {
     const what = ids.length === 1 ? 'this photo' : `these ${ids.length} photos`
-    if (window.confirm(`Permanently delete ${what}?\n\nThe preview and full-size files are removed from the store and cannot be recovered here. Photos customers have ordered are kept.`)) {
+    if (window.confirm(`Permanently delete ${what}?\n\nThe preview and full-size files are removed from the store and cannot be recovered here. The desktop app will not upload them again. Photos customers have ordered are kept.`)) {
       deleteMut.mutate(ids)
     }
   }
@@ -277,6 +285,15 @@ export default function AdminGallery() {
           <div className="md:hidden">
             <GalleryPagination mobile label="Photo pages" page={page} pages={data.pages} onPage={(next) => go({ page: next })} />
           </div>
+        </div>
+      )}
+
+      {!!data?.deleted_count && (
+        <div className="mt-8 flex flex-wrap items-center gap-3 border-t border-surface-700 pt-4 text-sm text-content-muted">
+          <p>{plural(data.deleted_count, 'deleted photo')} kept out of desktop uploads.</p>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
+            if (window.confirm('Let the desktop app upload the deleted photos again?\n\nAny that are still in its output folder will return to the gallery with the next upload.')) allowMut.mutate()
+          }}>Allow again</Button>
         </div>
       )}
 
