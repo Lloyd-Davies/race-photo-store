@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 
 # ── Create event ──────────────────────────────────────────────────────────────
 
@@ -502,6 +504,51 @@ def test_admin_expire_delivery_sets_status_expired(admin_client, db_session, tes
     assert db_order.status.value == "EXPIRED"
 
 
+@pytest.mark.parametrize("zip_status, expected", [("READY", "READY"), ("BUILDING", "NOT_REQUESTED")])
+def test_admin_reset_delivery_restores_expired_order(
+    admin_client, db_session, test_photos, zip_status, expected
+):
+    from photostore.models import Delivery, DeliveryZipStatus
+    from photostore.order_access import create_order_access_token
+
+    order = _create_ready_order_with_delivery(db_session, test_photos)
+    delivery = db_session.query(Delivery).filter(Delivery.order_id == order.id).one()
+    delivery.zip_status = DeliveryZipStatus(zip_status)
+    db_session.flush()
+    assert admin_client.post(f"/api/admin/orders/{order.id}/expire-delivery").status_code == 200
+
+    resp = admin_client.post(
+        f"/api/admin/orders/{order.id}/reset-delivery",
+        json={"rotate_token": True, "days_valid": 30},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "READY"
+    assert resp.json()["zip_status"] == expected
+
+    token, _ = create_order_access_token(order.id)
+    customer = admin_client.get(f"/api/orders/{order.id}", headers={"X-Order-Access": token}).json()
+    assert customer["status"] == "READY"
+    assert len(customer["items"]) == len(test_photos)
+
+
+def test_admin_reset_delivery_does_not_email_refunded_order(
+    admin_client, db_session, test_photos, monkeypatch
+):
+    from photostore.config import settings
+    from photostore.models import Communication
+
+    monkeypatch.setattr(settings, "EMAIL_ENABLED", True)
+    order = _create_ready_order_with_delivery(db_session, test_photos)
+    order.stripe_amount_refunded_pence = 500
+    db_session.flush()
+
+    resp = admin_client.post(
+        f"/api/admin/orders/{order.id}/reset-delivery", json={"rotate_token": True, "days_valid": 30}
+    )
+    assert resp.status_code == 200
+    assert db_session.query(Communication).filter_by(order_id=order.id).count() == 0
+
+
 def test_admin_rebuild_zip_enqueues_and_clears_delivery(
     admin_client,
     db_session,
@@ -972,13 +1019,14 @@ def test_delete_event_removes_photos_and_tags(admin_client, db_session, test_eve
     assert db_session.query(Photo).filter(Photo.event_id == test_event.id).count() == 0
 
 
-def test_delete_event_blocked_by_paid_orders(admin_client, db_session, test_event, test_photos):
+@pytest.mark.parametrize("status", ["PAID", "BUILDING", "READY", "EXPIRED"])
+def test_delete_event_blocked_by_paid_orders(admin_client, db_session, test_event, test_photos, status):
     from photostore.models import Order, OrderItem, OrderStatus
 
     order = Order(
         stripe_session_id="cs_block_delete",
         email="a@b.com",
-        status=OrderStatus.PAID,
+        status=OrderStatus(status),
     )
     db_session.add(order)
     db_session.flush()
@@ -990,6 +1038,24 @@ def test_delete_event_blocked_by_paid_orders(admin_client, db_session, test_even
     detail = resp.json()["detail"]
     assert detail["orders_affected"] == 1
     assert "1 paid order" in detail["message"]
+    assert db_session.query(OrderItem).filter(OrderItem.order_id == order.id).count() == 1
+
+
+@pytest.mark.parametrize("status", ["PENDING", "FAILED"])
+def test_delete_event_allows_orders_that_were_never_paid(
+    admin_client, db_session, test_event, test_photos, status
+):
+    from photostore.models import Order, OrderItem, OrderStatus
+
+    order = Order(stripe_session_id="cs_unpaid", email="a@b.com", status=OrderStatus(status))
+    db_session.add(order)
+    db_session.flush()
+    db_session.add(OrderItem(order_id=order.id, photo_id=test_photos[0].id, unit_price_pence=500))
+    db_session.flush()
+
+    resp = admin_client.delete(f"/api/admin/events/{test_event.id}")
+    assert resp.status_code == 200
+    assert resp.json()["orders_affected"] == 0
 
 
 def test_delete_event_force_overrides_paid_orders(admin_client, db_session, test_event, test_photos):

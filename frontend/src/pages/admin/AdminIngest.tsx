@@ -177,11 +177,11 @@ export default function AdminIngest() {
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-medium text-gray-100">{label}</span>
-              <span className="text-xs text-gray-400">{status.replace('_', ' ')}</span>
+              <span className="text-sm font-medium text-content">{label}</span>
+              <span className="text-xs text-content-muted">{status.replace('_', ' ')}</span>
             </div>
             {(active || status === 'READY' || status === 'FAILED') && (
-              <p className="text-xs text-gray-400 mt-1">
+              <p className="text-xs text-content-muted mt-1">
                 {processed} of {total} checked
                 {(migration?.failed_count ?? 0) > 0 ? `, ${migration?.failed_count} failed` : ''}
               </p>
@@ -191,7 +191,7 @@ export default function AdminIngest() {
                 <div className="h-full bg-sky-500 transition-all" style={{ width: `${progress}%` }} />
               </div>
             )}
-            {migration?.error && <p className="text-xs text-red-400 mt-2 break-words">{migration.error}</p>}
+            {migration?.error && <p className="text-xs text-red-700 dark:text-red-400 mt-2 break-words">{migration.error}</p>}
           </div>
           <Button
             size="sm"
@@ -212,32 +212,32 @@ export default function AdminIngest() {
     <div className="max-w-lg">
       <Link
         to="/admin/events"
-        className="flex items-center gap-1 text-sm text-gray-400 hover:text-gray-200 mb-6 transition-colors"
+        className="flex items-center gap-1 text-sm text-content-muted hover:text-content mb-6 transition-colors"
       >
         <ArrowLeft size={16} />
         Events
       </Link>
 
-      <h1 className="text-xl font-bold text-gray-100 mb-1">Ingest</h1>
-      <p className="text-sm text-gray-400 mb-8">{event?.name ?? `Event ${id}`}</p>
+      <h1 className="text-xl font-bold text-content mb-1">Ingest</h1>
+      <p className="text-sm text-content-muted mb-8">{event?.name ?? `Event ${id}`}</p>
 
       {/* --- Ingest photos --- */}
       <section className="bg-surface-900 border border-surface-700 rounded-xl p-6 mb-6">
-        <h2 className="font-semibold text-gray-100 mb-1">Scan photos</h2>
-        <p className="text-xs text-gray-400 mb-4">
+        <h2 className="font-semibold text-content mb-1">Scan photos</h2>
+        <p className="text-xs text-content-muted mb-4">
           Index new photos from the server's photo directory for this event. Already-indexed
           photos are skipped.
         </p>
 
         {ingestMut.error && (
-          <div className="flex items-center gap-2 text-sm text-red-400 mb-4">
+          <div className="flex items-center gap-2 text-sm text-red-700 dark:text-red-400 mb-4">
             <XCircle size={16} />
             {(ingestMut.error as Error).message}
           </div>
         )}
 
         {ingestResult && (
-          <div className="flex items-center gap-2 text-sm text-green-400 mb-4">
+          <div className="flex items-center gap-2 text-sm text-green-700 dark:text-green-400 mb-4">
             <CheckCircle2 size={16} />
             Ingested {ingestResult.ingested}, skipped {ingestResult.skipped}
           </div>
@@ -254,19 +254,19 @@ export default function AdminIngest() {
       </section>
 
       <section className="bg-surface-900 border border-surface-700 rounded-xl p-6 mb-6">
-        <h2 className="font-semibold text-gray-100 mb-1">Object storage migration</h2>
-        <p className="text-xs text-gray-400 mb-4">
+        <h2 className="font-semibold text-content mb-1">Object storage migration</h2>
+        <p className="text-xs text-content-muted mb-4">
           Copy event assets to private object storage. Local files are retained.
         </p>
 
         {migrationsQuery.error && (
-          <div className="flex items-center gap-2 text-sm text-red-400 mb-4">
+          <div className="flex items-center gap-2 text-sm text-red-700 dark:text-red-400 mb-4">
             <XCircle size={16} />
             {(migrationsQuery.error as Error).message}
           </div>
         )}
         {migrationMut.error && (
-          <div className="flex items-center gap-2 text-sm text-red-400 mb-4">
+          <div className="flex items-center gap-2 text-sm text-red-700 dark:text-red-400 mb-4">
             <XCircle size={16} />
             {(migrationMut.error as Error).message}
           </div>
@@ -283,10 +283,10 @@ export default function AdminIngest() {
 
       {/* --- Bib tags --- */}
       <section className="bg-surface-900 border border-surface-700 rounded-xl p-6">
-        <h2 className="font-semibold text-gray-100 mb-1">Upload bib tags</h2>
-        <p className="text-xs text-gray-400 mb-4">
-          Upload a generated CSV (<code className="text-sky-400">photo_id,bib,confidence</code>) or
-          JSON array (<code className="text-sky-400">{"[{photo_id, bib}, ...]"}</code>) to enable bib-number search.
+        <h2 className="font-semibold text-content mb-1">Upload bib tags</h2>
+        <p className="text-xs text-content-muted mb-4">
+          Upload a generated CSV (<code className="text-sky-700 dark:text-sky-400">photo_id,bib,confidence</code>) or
+          JSON array (<code className="text-sky-700 dark:text-sky-400">{"[{photo_id, bib}, ...]"}</code>) to enable bib-number search.
         </p>
 
         <div className="flex items-center gap-3 mb-4">
@@ -296,20 +296,20 @@ export default function AdminIngest() {
               ref={bibFileRef}
               type="file"
               accept=".csv,text/csv,.json,application/json"
-              className="text-sm text-gray-300 file:mr-3 file:rounded file:border-0 file:bg-surface-700 file:text-gray-200 file:px-3 file:py-1 file:text-xs file:cursor-pointer hover:file:bg-surface-600"
+              className="text-sm text-content file:mr-3 file:rounded file:border-0 file:bg-surface-700 file:text-content file:px-3 file:py-1 file:text-xs file:cursor-pointer hover:file:bg-surface-600"
             />
           </label>
         </div>
 
         {bibError && (
-          <div className="flex items-center gap-2 text-sm text-red-400 mb-4">
+          <div className="flex items-center gap-2 text-sm text-red-700 dark:text-red-400 mb-4">
             <XCircle size={16} />
             {bibError}
           </div>
         )}
 
         {bibResult && (
-          <div className="flex items-center gap-2 text-sm text-green-400 mb-4">
+          <div className="flex items-center gap-2 text-sm text-green-700 dark:text-green-400 mb-4">
             <CheckCircle2 size={16} />
             {bibResult.added} photo{bibResult.added !== 1 ? 's' : ''} tagged
           </div>

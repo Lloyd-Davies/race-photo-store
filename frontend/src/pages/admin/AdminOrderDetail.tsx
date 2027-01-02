@@ -18,19 +18,20 @@ import {
 } from '../../api/adminOrders'
 import type { OrderStatus } from '../../api/orders'
 import { formatMoney } from '../../utils/money'
+import { confirmExpireDelivery, confirmResetDelivery } from './orderActions'
 
 const COMM_KINDS: CommunicationKind[] = ['ORDER_CONFIRMED', 'DOWNLOAD_READY', 'DELIVERY_RESET']
 
 function statusBadge(status: OrderStatus) {
   switch (status) {
     case 'READY':
-      return 'bg-green-500/10 text-green-400 border border-green-500/20'
+      return 'bg-green-500/10 text-green-700 dark:text-green-400 border border-green-500/20'
     case 'FAILED':
-      return 'bg-red-500/10 text-red-400 border border-red-500/20'
+      return 'bg-red-500/10 text-red-700 dark:text-red-400 border border-red-500/20'
     case 'BUILDING':
-      return 'bg-sky-500/10 text-sky-400 border border-sky-500/20'
+      return 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20'
     default:
-      return 'bg-surface-700 text-gray-300 border border-surface-600'
+      return 'bg-surface-700 text-content border border-surface-600'
   }
 }
 
@@ -38,16 +39,16 @@ function commStatusBadge(status: string) {
   switch (status) {
     case 'SENT':
     case 'DELIVERED':
-      return 'bg-green-500/10 text-green-400 border border-green-500/20'
+      return 'bg-green-500/10 text-green-700 dark:text-green-400 border border-green-500/20'
     case 'FAILED':
     case 'BOUNCED':
     case 'BLOCKED':
-      return 'bg-red-500/10 text-red-400 border border-red-500/20'
+      return 'bg-red-500/10 text-red-700 dark:text-red-400 border border-red-500/20'
     case 'QUEUED':
     case 'DEFERRED':
       return 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20'
     default:
-      return 'bg-surface-700 text-gray-300 border border-surface-600'
+      return 'bg-surface-700 text-content border border-surface-600'
   }
 }
 
@@ -101,7 +102,10 @@ function OrderActions({ order }: Props) {
     },
   })
 
+  const actionError = resetMut.error || rebuildMut.error || expireMut.error || syncMut.error
+
   return (
+    <>
     <div className="flex gap-2 overflow-x-auto pb-0.5 mt-4 md:flex-wrap md:overflow-visible">
       {order.download_url && (
         <>
@@ -125,7 +129,7 @@ function OrderActions({ order }: Props) {
           </Button>
         </>
       )}
-      <Button size="sm" onClick={() => resetMut.mutate()} loading={resetMut.isPending}>
+      <Button size="sm" onClick={() => { if (confirmResetDelivery(order)) resetMut.mutate() }} loading={resetMut.isPending}>
         <RotateCcw size={13} className="mr-1" />
         Reset delivery
       </Button>
@@ -142,7 +146,7 @@ function OrderActions({ order }: Props) {
       <Button
         size="sm"
         variant="danger"
-        onClick={() => expireMut.mutate()}
+        onClick={() => { if (confirmExpireDelivery(order)) expireMut.mutate() }}
         loading={expireMut.isPending}
         disabled={!order.download_url}
       >
@@ -162,6 +166,10 @@ function OrderActions({ order }: Props) {
         <span className="self-center whitespace-nowrap text-xs text-content-muted">{syncMut.data.status}</span>
       )}
     </div>
+    {actionError && (
+      <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-400">{(actionError as Error).message}</p>
+    )}
+    </>
   )
 }
 
@@ -218,7 +226,7 @@ export default function AdminOrderDetail() {
       </h1>
 
       {orderData.isLoading && <p className="text-sm text-content-muted">Loading…</p>}
-      {orderData.error && <p className="text-sm text-red-400">{(orderData.error as Error).message}</p>}
+      {orderData.error && <p className="text-sm text-red-700 dark:text-red-400">{(orderData.error as Error).message}</p>}
 
       {order && (
         <div className="bg-surface-900 border border-surface-700 rounded-xl p-4 mb-6">
@@ -234,7 +242,7 @@ export default function AdminOrderDetail() {
             <p className="text-content-muted">Net: <span className="text-content">{order.net_pence == null ? 'Not synced' : formatMoney(order.net_pence, order.currency)}</span></p>
             <p className="text-content-muted">Promotion: <span className="text-content">{order.promotion_codes.join(', ') || '-'}</span></p>
             <p className="text-content-muted">Pricing sync: <span className="text-content">{order.stripe_pricing_status}</span></p>
-            {order.stripe_pricing_error && <p className="text-red-400 md:col-span-2">Pricing error: {order.stripe_pricing_error}</p>}
+            {order.stripe_pricing_error && <p className="text-red-700 dark:text-red-400 md:col-span-2">Pricing error: {order.stripe_pricing_error}</p>}
             <p className="text-content-muted">
               Downloads: <span className="text-content">{order.download_count ?? '—'} / {order.max_downloads ?? '—'}</span>
             </p>
@@ -260,7 +268,7 @@ export default function AdminOrderDetail() {
               </p>
             )}
             {order.zip_error && (
-              <p className="text-red-400 md:col-span-2">
+              <p className="text-red-700 dark:text-red-400 md:col-span-2">
                 ZIP error: <span>{order.zip_error}</span>
               </p>
             )}
@@ -313,11 +321,11 @@ export default function AdminOrderDetail() {
       </div>
 
       {sendMut.error && (
-        <p className="text-xs text-red-400 mb-3">{(sendMut.error as Error).message}</p>
+        <p className="text-xs text-red-700 dark:text-red-400 mb-3">{(sendMut.error as Error).message}</p>
       )}
 
       {commsQuery.isLoading && <p className="text-sm text-content-muted">Loading history…</p>}
-      {commsQuery.error && <p className="text-sm text-red-400">{(commsQuery.error as Error).message}</p>}
+      {commsQuery.error && <p className="text-sm text-red-700 dark:text-red-400">{(commsQuery.error as Error).message}</p>}
 
       {commsQuery.data && commsQuery.data.length === 0 && (
         <p className="text-sm text-content-muted">No emails sent for this order yet.</p>
@@ -339,7 +347,7 @@ export default function AdminOrderDetail() {
                 </div>
                 <p className="text-xs text-content-muted">{comm.recipient_email} — {comm.subject}</p>
                 {comm.error_message && (
-                  <p className="text-xs text-red-400 mt-1">{comm.error_message}</p>
+                  <p className="text-xs text-red-700 dark:text-red-400 mt-1">{comm.error_message}</p>
                 )}
               </div>
               <div className="text-xs text-content-muted text-right whitespace-nowrap">
@@ -357,7 +365,7 @@ export default function AdminOrderDetail() {
       </div>
 
       {timelineQuery.isLoading && <p className="text-sm text-content-muted">Loading timeline...</p>}
-      {timelineQuery.error && <p className="text-sm text-red-400">{(timelineQuery.error as Error).message}</p>}
+      {timelineQuery.error && <p className="text-sm text-red-700 dark:text-red-400">{(timelineQuery.error as Error).message}</p>}
 
       {timelineQuery.data && timelineQuery.data.entries.length === 0 && (
         <p className="text-sm text-content-muted">No timeline entries yet.</p>

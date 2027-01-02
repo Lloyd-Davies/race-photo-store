@@ -118,7 +118,7 @@ export default function AdminSettings() {
               </span>
             </div>
             {checkoutMut.error && (
-              <p className="text-xs text-red-400">{(checkoutMut.error as Error).message}</p>
+              <p className="text-xs text-red-700 dark:text-red-400">{(checkoutMut.error as Error).message}</p>
             )}
           </>
         )}
@@ -132,9 +132,9 @@ export default function AdminSettings() {
         {settings && (
           <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
             <dt className="text-content-muted">STRIPE_SECRET_KEY</dt>
-            <dd>{settings.stripe_secret_key_set ? <span className="text-green-400">set</span> : <span className="text-red-400">not set</span>}</dd>
+            <dd>{settings.stripe_secret_key_set ? <span className="text-green-700 dark:text-green-400">set</span> : <span className="text-red-700 dark:text-red-400">not set</span>}</dd>
             <dt className="text-content-muted">STRIPE_WEBHOOK_SECRET</dt>
-            <dd>{settings.stripe_webhook_secret_set ? <span className="text-green-400">set</span> : <span className="text-red-400">not set</span>}</dd>
+            <dd>{settings.stripe_webhook_secret_set ? <span className="text-green-700 dark:text-green-400">set</span> : <span className="text-red-700 dark:text-red-400">not set</span>}</dd>
             <dt className="text-content-muted">PUBLIC_BASE_URL</dt>
             <dd className="text-content">{settings.public_base_url || <em className="text-content-muted">not set</em>}</dd>
             <dt className="text-content-muted">Price source</dt>
@@ -176,9 +176,9 @@ export default function AdminSettings() {
             <dt className="text-content-muted">EMAIL_ENABLED</dt>
             <dd className="font-medium">
               {config.email_enabled ? (
-                <span className="text-green-400">true</span>
+                <span className="text-green-700 dark:text-green-400">true</span>
               ) : (
-                <span className="text-red-400">false</span>
+                <span className="text-red-700 dark:text-red-400">false</span>
               )}
             </dd>
 
@@ -188,9 +188,9 @@ export default function AdminSettings() {
             <dt className="text-content-muted">BREVO_API_KEY</dt>
             <dd className="font-medium">
               {config.brevo_key_set ? (
-                <span className="text-green-400">set</span>
+                <span className="text-green-700 dark:text-green-400">set</span>
               ) : (
-                <span className="text-red-400">not set</span>
+                <span className="text-red-700 dark:text-red-400">not set</span>
               )}
             </dd>
 
@@ -236,8 +236,8 @@ export default function AdminSettings() {
             <div
               className={`flex items-start gap-2 rounded-lg px-3 py-2 text-sm border ${
                 result.sent
-                  ? 'bg-green-500/10 border-green-500/20 text-green-300'
-                  : 'bg-red-500/10 border-red-500/20 text-red-300'
+                  ? 'bg-green-500/10 border-green-500/20 text-green-700 dark:text-green-300'
+                  : 'bg-red-500/10 border-red-500/20 text-red-700 dark:text-red-300'
               }`}
             >
               {result.sent ? <CheckCircle size={16} className="shrink-0 mt-0.5" /> : <XCircle size={16} className="shrink-0 mt-0.5" />}

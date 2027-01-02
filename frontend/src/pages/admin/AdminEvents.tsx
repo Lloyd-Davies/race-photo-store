@@ -1,4 +1,4 @@
-import { apiBlob } from '../../api/client'
+import { apiBlob, ApiError } from '../../api/client'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -82,9 +82,11 @@ export default function AdminEvents() {
   const qc = useQueryClient()
   const [form, setForm] = useState<CreateForm>(EMPTY_FORM)
   const [errors, setErrors] = useState<Partial<CreateForm>>({})
+  const [slugEdited, setSlugEdited] = useState(false)
   const [showForm, setShowForm] = useState(false)
   const [editingEventId, setEditingEventId] = useState<number | null>(null)
   const [editForm, setEditForm] = useState<EditForm | null>(null)
+  const [editError, setEditError] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Event | null>(null)
   const [deleteFiles, setDeleteFiles] = useState(false)
   const [forceInfo, setForceInfo] = useState<{ ordersAffected: number } | null>(null)
@@ -113,6 +115,7 @@ export default function AdminEvents() {
       qc.invalidateQueries({ queryKey: ['admin-events'] })
       qc.invalidateQueries({ queryKey: ['events'] })
       setForm(EMPTY_FORM)
+      setSlugEdited(false)
       setShowForm(false)
     },
   })
@@ -169,20 +172,9 @@ export default function AdminEvents() {
       closeDeleteModal()
     },
     onError: (err: Error) => {
-      let ordersAffected: number | null = null
-      const match = err.message.match(/^409: (.+)$/)
-      if (match) {
-        try {
-          const body = JSON.parse(match[1])
-          const n = body?.detail?.orders_affected ?? body?.orders_affected
-          if (typeof n === 'number' && Number.isFinite(n)) {
-            ordersAffected = n
-          }
-        } catch {
-          // non-JSON 409 — leave ordersAffected null
-        }
-      }
-      if (ordersAffected !== null) {
+      const detail = err instanceof ApiError && err.status === 409 ? err.detail : null
+      const ordersAffected = (detail as { orders_affected?: unknown } | null)?.orders_affected
+      if (typeof ordersAffected === 'number') {
         setForceInfo({ ordersAffected })
       }
     },
@@ -210,10 +202,11 @@ export default function AdminEvents() {
   }
 
   function handleField(field: 'slug' | 'name' | 'date' | 'location' | 'access_secret' | 'access_hint' | 'photo_price_pounds', value: string) {
+    if (field === 'slug') setSlugEdited(value !== '')
     setForm((prev) => {
       const next = { ...prev, [field]: value }
-      // Auto-fill slug from name
-      if (field === 'name' && !prev.slug) {
+      // Keep the slug in step with the name until it is edited by hand
+      if (field === 'name' && !slugEdited) {
         next.slug = slugify(value)
       }
       return next
@@ -239,6 +232,8 @@ export default function AdminEvents() {
 
   function startEdit(event: Event) {
     setEditingEventId(event.id)
+    setEditError(null)
+    updateMut.reset()
     setEditForm({
       name: event.name,
       date: event.date.slice(0, 10),
@@ -249,15 +244,23 @@ export default function AdminEvents() {
       access_secret: '',
       clear_access_secret: false,
       override_price: event.photo_price_pence !== null && event.photo_price_pence !== undefined,
-      photo_price_pounds: event.photo_price_pence ? (event.photo_price_pence / 100).toFixed(2) : '',
+      photo_price_pounds: event.photo_price_pence != null ? (event.photo_price_pence / 100).toFixed(2) : '',
     })
     setCoverFile(null)
     setCoverInputKey((value) => value + 1)
   }
 
   function saveEdit(eventId: number) {
-    if (!editForm || !editForm.name || !editForm.date) return
-    if (editForm.override_price && (!editForm.photo_price_pounds || Number(editForm.photo_price_pounds) < 0)) return
+    if (!editForm) return
+    if (!editForm.name || !editForm.date) {
+      setEditError('Enter an event name and date.')
+      return
+    }
+    if (editForm.override_price && (!editForm.photo_price_pounds || Number(editForm.photo_price_pounds) < 0)) {
+      setEditError('Enter a photo price of 0 or greater.')
+      return
+    }
+    setEditError(null)
     updateMut.mutate({ eventId, body: editForm })
   }
 
@@ -294,7 +297,7 @@ export default function AdminEvents() {
               ] as const
             ).map(({ key, label, type, placeholder }) => (
               <div key={key}>
-                <label className="block text-xs text-gray-400 mb-1">{label}</label>
+                <label className="block text-xs text-content-muted mb-1">{label}</label>
                 <input
                   type={type}
                   value={form[key]}
@@ -303,14 +306,14 @@ export default function AdminEvents() {
                   className="w-full bg-surface-900 border border-surface-600 rounded-md text-sm text-content px-3 py-2 focus:outline-none focus:ring-1 focus:ring-sky-500 placeholder:text-content-muted"
                 />
                 {errors[key] && (
-                  <p className="text-xs text-red-400 mt-1">{errors[key]}</p>
+                  <p className="text-xs text-red-700 dark:text-red-400 mt-1">{errors[key]}</p>
                 )}
               </div>
             ))}
           </div>
 
           <div className="space-y-3 pt-1">
-            <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer select-none">
+            <label className="flex items-center gap-2 text-xs text-content cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={form.override_price}
@@ -320,7 +323,7 @@ export default function AdminEvents() {
             </label>
             {form.override_price && (
               <div className="max-w-xs">
-                <label className="block text-xs text-gray-400 mb-1">Photo price</label>
+                <label className="block text-xs text-content-muted mb-1">Photo price</label>
                 <input
                   type="number"
                   min="0"
@@ -331,14 +334,14 @@ export default function AdminEvents() {
                   className="w-full bg-surface-900 border border-surface-600 rounded-md text-sm text-content px-3 py-2 focus:outline-none focus:ring-1 focus:ring-sky-500 placeholder:text-content-muted"
                 />
                 {errors.photo_price_pounds && (
-                  <p className="text-xs text-red-400 mt-1">{errors.photo_price_pounds}</p>
+                  <p className="text-xs text-red-700 dark:text-red-400 mt-1">{errors.photo_price_pounds}</p>
                 )}
               </div>
             )}
           </div>
 
           <div className="space-y-3 pt-1">
-            <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer select-none">
+            <label className="flex items-center gap-2 text-xs text-content cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={form.is_password_protected}
@@ -350,7 +353,7 @@ export default function AdminEvents() {
             {form.is_password_protected && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Event secret</label>
+                  <label className="block text-xs text-content-muted mb-1">Event secret</label>
                   <input
                     type="password"
                     value={form.access_secret}
@@ -358,11 +361,11 @@ export default function AdminEvents() {
                     className="w-full bg-surface-900 border border-surface-600 rounded-md text-sm text-content px-3 py-2 focus:outline-none focus:ring-1 focus:ring-sky-500"
                   />
                   {errors.access_secret && (
-                    <p className="text-xs text-red-400 mt-1">{errors.access_secret}</p>
+                    <p className="text-xs text-red-700 dark:text-red-400 mt-1">{errors.access_secret}</p>
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Access hint (optional)</label>
+                  <label className="block text-xs text-content-muted mb-1">Access hint (optional)</label>
                   <input
                     type="text"
                     value={form.access_hint}
@@ -375,7 +378,7 @@ export default function AdminEvents() {
           </div>
 
           {createMut.error && (
-            <p className="text-xs text-red-400">
+            <p className="text-xs text-red-700 dark:text-red-400">
               {(createMut.error as Error).message ?? 'Failed to create event.'}
             </p>
           )}
@@ -388,7 +391,7 @@ export default function AdminEvents() {
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => { setShowForm(false); setForm(EMPTY_FORM); setErrors({}) }}
+              onClick={() => { setShowForm(false); setForm(EMPTY_FORM); setSlugEdited(false); setErrors({}) }}
             >
               Cancel
             </Button>
@@ -406,7 +409,7 @@ export default function AdminEvents() {
       )}
 
       {events && events.length === 0 && (
-        <p className="text-sm text-gray-500 text-center py-12">
+        <p className="text-sm text-content-muted text-center py-12">
           No events yet. Create one above.
         </p>
       )}
@@ -447,7 +450,7 @@ export default function AdminEvents() {
                       <option value="ACTIVE">ACTIVE</option>
                       <option value="ARCHIVED">ARCHIVED</option>
                     </select>
-                    <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer select-none px-1">
+                    <label className="flex items-center gap-2 text-xs text-content cursor-pointer select-none px-1">
                       <input
                         type="checkbox"
                         checked={editForm.override_price}
@@ -470,7 +473,7 @@ export default function AdminEvents() {
                         className="bg-surface-800 border border-surface-600 rounded-md text-sm text-content px-3 py-2"
                       />
                     )}
-                    <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer select-none px-1">
+                    <label className="flex items-center gap-2 text-xs text-content cursor-pointer select-none px-1">
                       <input
                         type="checkbox"
                         checked={editForm.is_password_protected}
@@ -503,6 +506,11 @@ export default function AdminEvents() {
                         />
                       </>
                     )}
+                    {(editError || updateMut.error) && (
+                      <p role="alert" className="text-xs text-red-700 dark:text-red-400 sm:col-span-2">
+                        {editError ?? (updateMut.error as Error).message}
+                      </p>
+                    )}
                     <div className="min-w-0 space-y-3 rounded-lg border border-surface-700 bg-surface-950 p-3 sm:col-span-2">
                       <div className="flex min-w-0 flex-col gap-3 md:flex-row">
                         <div className="relative aspect-[16/9] w-full min-w-0 overflow-hidden rounded border border-surface-700 bg-surface-900 md:w-56 md:shrink-0">
@@ -534,7 +542,7 @@ export default function AdminEvents() {
                             </p>
                           )}
                           {(uploadCoverMut.error || clearCoverMut.error) && (
-                            <p className="text-xs text-red-400">
+                            <p className="text-xs text-red-700 dark:text-red-400">
                               {((uploadCoverMut.error || clearCoverMut.error) as Error).message}
                             </p>
                           )}
@@ -565,8 +573,8 @@ export default function AdminEvents() {
                   </div>
                 ) : (
                   <>
-                    <p className="font-medium text-gray-100 truncate">{event.name}</p>
-                    <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
+                    <p className="font-medium text-content truncate">{event.name}</p>
+                    <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-content-muted">
                       <span className="flex items-center gap-1 whitespace-nowrap">
                         <CalendarDays size={11} />
                         {new Date(event.date).toLocaleDateString('en-GB')}
@@ -578,11 +586,11 @@ export default function AdminEvents() {
                         </span>
                       )}
                       {event.is_password_protected && (
-                        <span className="text-amber-300">Protected</span>
+                        <span className="text-amber-800 dark:text-amber-300">Protected</span>
                       )}
                       <span className="text-content-muted">
                         {formatMoney(event.effective_photo_price_pence, event.currency)}
-                        {event.photo_price_pence ? ' override' : ' inherited'}
+                        {event.photo_price_pence != null ? ' override' : ' inherited'}
                       </span>
                       {typeof event.photo_count === 'number' && (
                         <span>{event.photo_count} photos</span>
@@ -590,7 +598,7 @@ export default function AdminEvents() {
                       {typeof event.order_count === 'number' && (
                         <span>{event.order_count} orders</span>
                       )}
-                      <code className="text-surface-500">{event.slug}</code>
+                      <code className="text-content-muted">{event.slug}</code>
                     </div>
                   </>
                 )}
@@ -600,8 +608,8 @@ export default function AdminEvents() {
                 <span
                   className={`text-xs rounded px-2 py-0.5 ${
                     event.status === 'ACTIVE'
-                      ? 'bg-green-500/10 text-green-400 border border-green-500/20'
-                      : 'bg-surface-700 text-gray-400'
+                      ? 'bg-green-500/10 text-green-700 dark:text-green-400 border border-green-500/20'
+                      : 'bg-surface-700 text-content-muted'
                   }`}
                 >
                   {event.status}
@@ -646,7 +654,7 @@ export default function AdminEvents() {
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="text-red-400 hover:text-red-300"
+                  className="text-red-700 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300"
                   onClick={() => openDeleteModal(event)}
                   aria-label="Delete event"
                 >
@@ -669,13 +677,13 @@ export default function AdminEvents() {
         >
           <div className="bg-surface-800 border border-surface-600 rounded-xl p-6 max-w-md w-full space-y-4">
             <h2 id="delete-modal-title" className="font-semibold text-content">Delete event</h2>
-            <p className="text-sm text-gray-300">
+            <p className="text-sm text-content">
               Delete{' '}
-              <span className="font-medium text-white">{deleteTarget.name}</span>? All photos and
+              <span className="font-medium text-content">{deleteTarget.name}</span>? All photos and
               tag data will be permanently removed.
             </p>
 
-            <label className="flex items-center gap-2 text-sm text-gray-300 cursor-pointer select-none">
+            <label className="flex items-center gap-2 text-sm text-content cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={deleteFiles}
@@ -685,18 +693,19 @@ export default function AdminEvents() {
             </label>
 
             {forceInfo && (
-              <div className="bg-red-950/50 border border-red-700/40 rounded-lg p-3 space-y-2">
-                <p className="text-xs text-red-300">
-                  ⚠ {forceInfo.ordersAffected} paid order
-                  {forceInfo.ordersAffected !== 1 ? 's' : ''} reference this event.
+              <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-3 space-y-2">
+                <p className="text-xs text-red-700 dark:text-red-300">
+                  {forceInfo.ordersAffected} customer order
+                  {forceInfo.ordersAffected !== 1 ? 's include' : ' includes'} photos from this event.
+                  Deleting it permanently removes those purchased photos.
                 </p>
-                <label className="flex items-center gap-2 text-xs text-red-300 cursor-pointer select-none">
+                <label className="flex items-center gap-2 text-xs text-red-700 dark:text-red-300 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={forceConfirmed}
                     onChange={(e) => setForceConfirmed(e.target.checked)}
                   />
-                  I understand — force delete anyway
+                  I understand, delete it anyway
                 </label>
               </div>
             )}
@@ -707,7 +716,7 @@ export default function AdminEvents() {
               // always show non-409 errors (e.g. network failures after a force attempt)
               if (forceInfo && is409) return null
               return (
-                <p className="text-xs text-red-400">
+                <p className="text-xs text-red-700 dark:text-red-400">
                   {(deleteMut.error as Error).message}
                 </p>
               )

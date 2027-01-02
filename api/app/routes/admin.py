@@ -1687,7 +1687,7 @@ def delete_event(
 ) -> DeleteEventResult:
     """Delete an event and all associated DB rows.
 
-    Guards against events that have PAID orders unless force=True.
+    Guards against events with paid, completed or expired orders unless force=True.
     Set delete_files=True to also remove local and migrated/remote photo assets.
     """
     event = db.query(Event).filter(Event.id == event_id).with_for_update().first()
@@ -1710,13 +1710,17 @@ def delete_event(
     # avoiding materialising a potentially huge list in Python memory.
     photo_subq = db.query(Photo.id).filter(Photo.event_id == event_id).scalar_subquery()
 
-    # Count paid orders that reference photos in this event
+    # Completed orders move from PAID to READY, and expired ones can be restored,
+    # so count every order except those where payment never completed.
     orders_affected = (
         db.query(Order)
         .join(OrderItem, OrderItem.order_id == Order.id)
         .filter(
             OrderItem.photo_id.in_(photo_subq),
-            Order.status == OrderStatus.PAID,
+            or_(
+                Order.paid_at.is_not(None),
+                Order.status.not_in([OrderStatus.PENDING, OrderStatus.FAILED]),
+            ),
         )
         .distinct()
         .count()
@@ -2259,7 +2263,7 @@ def reset_delivery(
     req: AdminResetDeliveryRequest,
     db: Session = Depends(get_db),
 ) -> AdminOrderOut:
-    order = db.query(Order).filter(Order.id == order_id).first()
+    order = db.query(Order).filter(Order.id == order_id).with_for_update().first()
     if not order:
         raise HTTPException(404, "Order not found")
 
@@ -2280,11 +2284,23 @@ def reset_delivery(
             raise HTTPException(400, "max_downloads must be between 1 and 100")
         delivery.max_downloads = req.max_downloads
 
+    restored = order.status == OrderStatus.EXPIRED
+    if restored:
+        order.status = OrderStatus.READY
+        # Workers skip expired orders, so an interrupted build would otherwise
+        # stay BUILDING and block both the customer and a manual rebuild.
+        if delivery.zip_status == DeliveryZipStatus.BUILDING:
+            delivery.zip_status = DeliveryZipStatus.NOT_REQUESTED
+
     record_order_activity(
         db,
         order_id=order_id,
         action="DELIVERY_RESET",
-        message="Delivery access reset by admin",
+        message=(
+            "Expired order restored and delivery access reset by admin"
+            if restored
+            else "Delivery access reset by admin"
+        ),
         actor="admin",
         metadata={
             "rotate_token": req.rotate_token,
@@ -2295,7 +2311,7 @@ def reset_delivery(
     db.commit()
     db.refresh(delivery)
 
-    if settings.EMAIL_ENABLED and order.email:
+    if settings.EMAIL_ENABLED and order.email and not exclusion(order, db):
         comm = Communication(
             order_id=order_id,
             kind=CommunicationKind.DELIVERY_RESET,

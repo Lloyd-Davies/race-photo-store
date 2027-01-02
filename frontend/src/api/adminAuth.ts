@@ -5,6 +5,9 @@ export interface AdminSession {
   refresh_expires_at: string
 }
 
+/** The server rejected the token, as opposed to being unreachable or busy. */
+export class AdminSessionRejectedError extends Error {}
+
 export async function adminLogin(adminToken: string): Promise<AdminSession> {
   const res = await fetch('/api/admin/login', {
     method: 'POST',
@@ -27,6 +30,7 @@ export async function refreshAdminSession(refreshToken: string): Promise<AdminSe
   })
 
   if (!res.ok) {
+    if (res.status === 401) throw new AdminSessionRejectedError('Admin session refresh failed')
     throw new Error('Admin session refresh failed')
   }
 
@@ -42,6 +46,7 @@ export async function verifyAdminSession(accessToken: string): Promise<void> {
   })
 
   if (!res.ok) {
+    if (res.status === 401) throw new AdminSessionRejectedError('Invalid admin session')
     throw new Error('Invalid admin session')
   }
 }
