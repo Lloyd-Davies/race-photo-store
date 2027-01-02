@@ -1,19 +1,26 @@
 import { useState, useRef } from 'react'
-import { useParams, Link } from 'react-router-dom'
-import { useQuery, useMutation } from '@tanstack/react-query'
-import { ArrowLeft, Play, Upload, CheckCircle2, XCircle, CloudUpload } from 'lucide-react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { Play, Upload, CheckCircle2, XCircle, CloudUpload } from 'lucide-react'
 import {
-  fetchAdminEvents,
   fetchEventStorageMigrations,
   ingestPhotos,
   startEventStorageMigration,
   uploadBibTags,
   type AssetMigrationType,
   type BibTagsResult,
+  type Event,
   type EventAssetMigration,
   type IngestResult,
 } from '../../api/events'
 import Button from '../../components/Button'
+
+const MIGRATION_LABELS = {
+  NOT_STARTED: 'Not started',
+  QUEUED: 'Waiting',
+  RUNNING: 'Copying',
+  READY: 'Copied',
+  FAILED: 'Failed',
+}
 
 type BibTagUploadRow = { photo_id: string; bib: string; confidence?: number }
 
@@ -113,26 +120,29 @@ async function parseBibUploadFile(file: File): Promise<BibTagUploadRow[]> {
   return parseBibJson(text)
 }
 
-export default function AdminIngest() {
-  const { eventId } = useParams<{ eventId: string }>()
-  const id = Number(eventId)
+/** Rarely needed tools; routine uploads come from the desktop app. */
+export default function EventMaintenance({ event }: { event: Event }) {
+  const id = event.id
+  const queryClient = useQueryClient()
+  const refreshEvent = () => {
+    void queryClient.invalidateQueries({ queryKey: ['admin-events'] })
+    void queryClient.invalidateQueries({ queryKey: ['event-photo-summary', id] })
+  }
   const bibFileRef = useRef<HTMLInputElement>(null)
   const [ingestResult, setIngestResult] = useState<IngestResult | null>(null)
   const [bibResult, setBibResult] = useState<BibTagsResult | null>(null)
   const [bibError, setBibError] = useState<string | null>(null)
 
-  const { data: events } = useQuery({ queryKey: ['admin-events'], queryFn: fetchAdminEvents })
-  const event = events?.find((e) => e.id === id)
   const migrationsQuery = useQuery({
     queryKey: ['event-storage-migrations', id],
     queryFn: () => fetchEventStorageMigrations(id),
-    enabled: Number.isFinite(id),
-    refetchInterval: 3000,
+    refetchInterval: (query) =>
+      query.state.data?.migrations.some(({ status }) => status === 'QUEUED' || status === 'RUNNING') ? 3000 : false,
   })
 
   const ingestMut = useMutation({
     mutationFn: () => ingestPhotos(id),
-    onSuccess: (data) => setIngestResult(data),
+    onSuccess: (data) => { setIngestResult(data); refreshEvent() },
   })
 
   const bibMut = useMutation({
@@ -144,7 +154,7 @@ export default function AdminIngest() {
       const parsed = await parseBibUploadFile(file)
       return uploadBibTags(id, parsed)
     },
-    onSuccess: (data) => setBibResult(data),
+    onSuccess: (data) => { setBibResult(data); refreshEvent() },
     onError: (e: Error) => setBibError(e.message),
   })
 
@@ -170,7 +180,7 @@ export default function AdminIngest() {
     const processed = (migration?.migrated_count ?? 0) + (migration?.skipped_count ?? 0) + (migration?.failed_count ?? 0)
     const total = migration?.total_count ?? 0
     const progress = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0
-    const action = status === 'FAILED' ? 'Retry' : status === 'READY' ? 'Run again' : 'Migrate'
+    const action = status === 'FAILED' ? 'Retry' : status === 'READY' ? 'Check again' : 'Copy'
 
     return (
       <div className="py-4 border-t border-surface-700 first:border-t-0 first:pt-0 last:pb-0">
@@ -178,7 +188,7 @@ export default function AdminIngest() {
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <span className="text-sm font-medium text-content">{label}</span>
-              <span className="text-xs text-content-muted">{status.replace('_', ' ')}</span>
+              <span className="text-xs text-content-muted">{MIGRATION_LABELS[status]}</span>
             </div>
             {(active || status === 'READY' || status === 'FAILED') && (
               <p className="text-xs text-content-muted mt-1">
@@ -209,24 +219,13 @@ export default function AdminIngest() {
   }
 
   return (
-    <div className="max-w-lg">
-      <Link
-        to="/admin/events"
-        className="flex items-center gap-1 text-sm text-content-muted hover:text-content mb-6 transition-colors"
-      >
-        <ArrowLeft size={16} />
-        Events
-      </Link>
-
-      <h1 className="text-xl font-bold text-content mb-1">Ingest</h1>
-      <p className="text-sm text-content-muted mb-8">{event?.name ?? `Event ${id}`}</p>
-
-      {/* --- Ingest photos --- */}
-      <section className="bg-surface-900 border border-surface-700 rounded-xl p-6 mb-6">
-        <h2 className="font-semibold text-content mb-1">Scan photos</h2>
+    <div>
+      {/* --- Scan server folder --- */}
+      <section className="border-t border-surface-700 py-5">
+        <h3 className="text-sm font-semibold text-content mb-1">Scan server folder</h3>
         <p className="text-xs text-content-muted mb-4">
-          Index new photos from the server's photo directory for this event. Already-indexed
-          photos are skipped.
+          Only needed if you copied photos to the server by hand. The desktop app registers
+          its uploads automatically.
         </p>
 
         {ingestMut.error && (
@@ -239,24 +238,26 @@ export default function AdminIngest() {
         {ingestResult && (
           <div className="flex items-center gap-2 text-sm text-green-700 dark:text-green-400 mb-4">
             <CheckCircle2 size={16} />
-            Ingested {ingestResult.ingested}, skipped {ingestResult.skipped}
+            Added {ingestResult.ingested}, already registered {ingestResult.skipped}
           </div>
         )}
 
         <Button
           size="sm"
+          variant="secondary"
           loading={ingestMut.isPending}
           onClick={() => { setIngestResult(null); ingestMut.mutate() }}
         >
           <Play size={14} className="mr-1" />
-          Run ingest
+          Scan folder
         </Button>
       </section>
 
-      <section className="bg-surface-900 border border-surface-700 rounded-xl p-6 mb-6">
-        <h2 className="font-semibold text-content mb-1">Object storage migration</h2>
+      <section className="border-t border-surface-700 py-5">
+        <h3 className="text-sm font-semibold text-content mb-1">Copy to cloud storage</h3>
         <p className="text-xs text-content-muted mb-4">
-          Copy event assets to private object storage. Local files are retained.
+          Copies this event's files to R2. The server keeps its own copies, and customers are not
+          switched to R2 until the storage settings are changed.
         </p>
 
         {migrationsQuery.error && (
@@ -272,21 +273,21 @@ export default function AdminIngest() {
           </div>
         )}
 
-        {renderMigration('Proofs', proofMigration, 'proofs')}
+        {renderMigration('Previews', proofMigration, 'proofs')}
         {renderMigration(
           'Originals',
           originalMigration,
           'originals',
-          proofMigration?.status !== 'READY' || event?.status === 'ARCHIVED',
+          proofMigration?.status !== 'READY' || event.status === 'ARCHIVED',
         )}
       </section>
 
       {/* --- Bib tags --- */}
-      <section className="bg-surface-900 border border-surface-700 rounded-xl p-6">
-        <h2 className="font-semibold text-content mb-1">Upload bib tags</h2>
+      <section className="border-t border-surface-700 pt-5">
+        <h3 className="text-sm font-semibold text-content mb-1">Upload bib numbers</h3>
         <p className="text-xs text-content-muted mb-4">
-          Upload a generated CSV (<code className="text-sky-700 dark:text-sky-400">photo_id,bib,confidence</code>) or
-          JSON array (<code className="text-sky-700 dark:text-sky-400">{"[{photo_id, bib}, ...]"}</code>) to enable bib-number search.
+          The desktop app normally sends these. Use a CSV (<code className="text-sky-700 dark:text-sky-400">photo_id,bib,confidence</code>) or
+          JSON array (<code className="text-sky-700 dark:text-sky-400">{"[{photo_id, bib}, ...]"}</code>) to add them by hand.
         </p>
 
         <div className="flex items-center gap-3 mb-4">
@@ -311,7 +312,7 @@ export default function AdminIngest() {
         {bibResult && (
           <div className="flex items-center gap-2 text-sm text-green-700 dark:text-green-400 mb-4">
             <CheckCircle2 size={16} />
-            {bibResult.added} photo{bibResult.added !== 1 ? 's' : ''} tagged
+            {bibResult.added} bib number{bibResult.added !== 1 ? 's' : ''} added
           </div>
         )}
 

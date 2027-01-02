@@ -7,7 +7,7 @@ import OrderStatus from './pages/OrderStatus'
 import AdminLayout from './pages/admin/AdminLayout'
 import AdminDashboard from './pages/admin/AdminDashboard'
 import AdminEvents from './pages/admin/AdminEvents'
-import AdminIngest from './pages/admin/AdminIngest'
+import AdminEventDetail from './pages/admin/AdminEventDetail'
 import AdminOrderDetail from './pages/admin/AdminOrderDetail'
 import AdminOrders from './pages/admin/AdminOrders'
 import AdminSettings from './pages/admin/AdminSettings'
@@ -27,7 +27,8 @@ export default function App() {
           <Route index element={<Navigate to="dashboard" replace />} />
           <Route path="dashboard" element={<AdminDashboard />} />
           <Route path="events" element={<AdminEvents />} />
-          <Route path="events/:eventId/ingest" element={<AdminIngest />} />
+          <Route path="events/:eventId" element={<AdminEventDetail />} />
+          <Route path="events/:eventId/ingest" element={<Navigate to=".." relative="path" replace />} />
           <Route path="orders" element={<AdminOrders />} />
           <Route path="orders/:orderId" element={<AdminOrderDetail />} />
           <Route path="settings" element={<AdminSettings />} />

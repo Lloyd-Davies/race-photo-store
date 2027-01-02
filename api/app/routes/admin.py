@@ -26,6 +26,7 @@ from app.rate_limit import enforce_rate_limit
 from app.schemas import (
     AdminCheckoutSettingsUpdate,
     AdminEventOut,
+    EventPhotoSummaryOut,
     AdminLoginRequest,
     AdminEmailConfigOut,
     AdminEmailTestRequest,
@@ -808,17 +809,30 @@ def list_admin_events(db: Session = Depends(get_db)) -> list[AdminEventOut]:
     """Return all events regardless of public visibility, newest first by ID."""
     app_settings = get_app_settings(db)
     events = db.query(Event).order_by(Event.id.desc()).all()
+    photo_counts = {
+        event_id: (total, missing)
+        for event_id, total, missing in db.query(
+            Photo.event_id,
+            func.count(Photo.id),
+            func.count(Photo.id).filter(Photo.state == PhotoState.MISSING),
+        ).group_by(Photo.event_id)
+    }
+    order_counts = dict(
+        db.query(Photo.event_id, func.count(func.distinct(OrderItem.order_id)))
+        .join(OrderItem, OrderItem.photo_id == Photo.id)
+        .group_by(Photo.event_id)
+        .all()
+    )
+    bib_counts = dict(
+        db.query(Photo.event_id, func.count(func.distinct(PhotoTag.photo_id)))
+        .join(PhotoTag, PhotoTag.photo_id == Photo.id)
+        .filter(PhotoTag.tag_type == "bib")
+        .group_by(Photo.event_id)
+        .all()
+    )
     result: list[AdminEventOut] = []
     for event in events:
-        photo_count = db.query(Photo).filter(Photo.event_id == event.id).count()
-        order_count = (
-            db.query(Order)
-            .join(OrderItem, OrderItem.order_id == Order.id)
-            .join(Photo, Photo.id == OrderItem.photo_id)
-            .filter(Photo.event_id == event.id)
-            .distinct()
-            .count()
-        )
+        photo_count, missing_original_count = photo_counts.get(event.id, (0, 0))
         result.append(
             AdminEventOut(
                 id=event.id,
@@ -836,10 +850,73 @@ def list_admin_events(db: Session = Depends(get_db)) -> list[AdminEventOut]:
                 currency=app_settings.currency,
                 cover_url=_event_cover_url(event),
                 photo_count=photo_count,
-                order_count=order_count,
+                order_count=order_counts.get(event.id, 0),
+                missing_original_count=missing_original_count,
+                bib_photo_count=bib_counts.get(event.id, 0),
             )
         )
     return result
+
+
+def _server_file_sizes(kind: str, slug: str) -> dict[str, int]:
+    """Map storage keys to sizes for one event folder, without a stat per photo row."""
+    try:
+        with os.scandir(Path(settings.STORAGE_ROOT) / kind / slug) as entries:
+            return {
+                f"{kind}/{slug}/{entry.name}": entry.stat().st_size
+                for entry in entries
+                if entry.is_file()
+            }
+    except FileNotFoundError:
+        return {}
+
+
+@router.get(
+    "/events/{event_id}/photo-summary",
+    response_model=EventPhotoSummaryOut,
+    dependencies=[Depends(require_admin)],
+)
+def get_event_photo_summary(event_id: int, db: Session = Depends(get_db)) -> EventPhotoSummaryOut:
+    event = db.query(Event).filter(Event.id == event_id).first()
+    if not event:
+        raise HTTPException(404, "Event not found")
+
+    photos = db.query(
+        Photo.proof_path, Photo.original_path, Photo.state, Photo.preview_width, Photo.captured_at
+    ).filter(Photo.event_id == event_id).all()
+    previews = _server_file_sizes("proofs", event.slug)
+    originals = _server_file_sizes("originals", event.slug)
+    # A file absent from this server may still be held remotely, so only the
+    # local backends can treat absence on disk as a missing photo.
+    previews_local = get_proof_storage_backend_name() == "local"
+    originals_local = get_original_storage_backend_name() == "local"
+    captured = [photo.captured_at for photo in photos if photo.captured_at]
+
+    return EventPhotoSummaryOut(
+        photo_count=len(photos),
+        missing_preview_count=sum(
+            photo.proof_path not in previews and (previews_local or photo.preview_width is None)
+            for photo in photos
+        ),
+        missing_original_count=sum(
+            photo.state == PhotoState.MISSING
+            or (
+                photo.state == PhotoState.READY
+                and originals_local
+                and photo.original_path not in originals
+            )
+            for photo in photos
+        ),
+        bib_photo_count=db.query(func.count(func.distinct(PhotoTag.photo_id)))
+        .join(Photo, Photo.id == PhotoTag.photo_id)
+        .filter(Photo.event_id == event_id, PhotoTag.tag_type == "bib")
+        .scalar(),
+        untimed_photo_count=len(photos) - len(captured),
+        first_captured_at=min(captured, default=None),
+        last_captured_at=max(captured, default=None),
+        preview_bytes=sum(previews.values()),
+        original_bytes=sum(originals.values()),
+    )
 
 
 @router.post("/events", response_model=EventCreatedOut, dependencies=[Depends(require_admin)])

@@ -15,8 +15,8 @@ const calls = (method: string) => fetchMock.mock.calls.filter(([, init]) => init
 beforeEach(() => { vi.stubGlobal('fetch', fetchMock) })
 afterEach(() => { cleanup(); fetchMock.mockReset(); vi.unstubAllGlobals() })
 
-function show() {
-  render(<MemoryRouter><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><AdminEvents /></QueryClientProvider></MemoryRouter>)
+function show(path = '/') {
+  render(<MemoryRouter initialEntries={[path]}><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><AdminEvents /></QueryClientProvider></MemoryRouter>)
 }
 
 it('follows the name while typing but keeps a slug edited by hand', async () => {
@@ -68,4 +68,41 @@ it('requires a second confirmation when customer orders would lose photos', asyn
   fireEvent.click(screen.getByText('Delete'))
   await waitFor(() => expect(calls('DELETE')).toHaveLength(2))
   expect(calls('DELETE')[1][0]).toContain('force=true')
+})
+
+it('keeps a new event when its cover fails and retries only the cover', async () => {
+  let coverAttempts = 0
+  fetchMock.mockImplementation(async (_url, init) => {
+    if (init?.method === 'POST') return json({ id: 9, slug: 'new-race' })
+    if (init?.method === 'PUT') return ++coverAttempts === 1 ? json({ detail: 'Storage busy' }, 503) : json({ id: 9 })
+    return json([event])
+  })
+  show()
+  fireEvent.click(screen.getByText('New event'))
+  fireEvent.change(screen.getByLabelText('Event name'), { target: { value: 'New Race' } })
+  fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2026-02-01' } })
+  const file = new File(['x'], 'cover.jpg', { type: 'image/jpeg' })
+  fireEvent.change(screen.getByLabelText('Cover image (optional)'), { target: { files: [file] } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create event' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent("New Race is live, but its cover didn't upload")
+  fireEvent.click(screen.getByText('Retry cover'))
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  expect(calls('POST')).toHaveLength(1)
+  expect(calls('PUT').map(([url]) => url)).toEqual(['/api/admin/events/9/cover', '/api/admin/events/9/cover'])
+  expect(calls('PUT')[1][1].body.get('file').name).toBe('cover.jpg')
+})
+
+it('filters events, flags problems and opens the editor from a link', async () => {
+  const archived = { ...event, id: 8, slug: 'old-race', name: 'Old Race', status: 'ARCHIVED', photo_count: 5, missing_original_count: 2, cover_url: '/covers/x.jpg' }
+  fetchMock.mockImplementation(async () => json([{ ...event, photo_count: 0 }, archived]))
+  show('/?edit=7')
+  expect(await screen.findByDisplayValue('Sample Race')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('Cancel'))
+  expect(screen.getByText('No photos yet, No cover')).toBeInTheDocument()
+  expect(screen.getByText('2 originals missing')).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('Search events'), { target: { value: 'race old' } })
+  expect(screen.queryByText('Sample Race')).not.toBeInTheDocument()
+  expect(screen.getByText('Old Race')).toHaveAttribute('href', '/admin/events/8')
+  fireEvent.change(screen.getByLabelText('Event status'), { target: { value: 'ACTIVE' } })
+  expect(screen.getByText('No events match.')).toBeInTheDocument()
 })

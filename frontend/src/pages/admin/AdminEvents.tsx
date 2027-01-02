@@ -1,8 +1,8 @@
 import { apiBlob, ApiError } from '../../api/client'
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Plus, UploadCloud, CalendarDays, ImageIcon, MapPin, Pencil, Trash2 } from 'lucide-react'
+import { Plus, Search, CalendarDays, ImageIcon, MapPin, Pencil, Trash2 } from 'lucide-react'
 import {
   fetchAdminEvents,
   createEvent,
@@ -15,6 +15,7 @@ import {
 import Button from '../../components/Button'
 import { Skeleton } from '../../components/Skeleton'
 import { formatMoney } from '../../utils/money'
+import { eventWarnings, matchesSearch, plural } from './eventStatus'
 
 interface CreateForm {
   slug: string
@@ -93,10 +94,24 @@ export default function AdminEvents() {
   const [forceConfirmed, setForceConfirmed] = useState(false)
   const [coverFile, setCoverFile] = useState<File | null>(null)
   const [coverInputKey, setCoverInputKey] = useState(0)
+  const [createCover, setCreateCover] = useState<File | null>(null)
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'ALL' | Event['status']>('ALL')
+  const [searchParams, setSearchParams] = useSearchParams()
 
   const { data: events, isLoading } = useQuery({
     queryKey: ['admin-events'],
     queryFn: fetchAdminEvents,
+  })
+
+  // Separate from creation: if the cover fails the event stays live, and a
+  // retry sends only the cover.
+  const newCoverMut = useMutation({
+    mutationFn: ({ eventId, file }: { eventId: number; name: string; file: File }) => uploadEventCover(eventId, file),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['admin-events'] })
+      qc.invalidateQueries({ queryKey: ['events'] })
+    },
   })
 
   const createMut = useMutation({
@@ -111,12 +126,12 @@ export default function AdminEvents() {
         access_hint: form.is_password_protected ? form.access_hint || undefined : undefined,
         photo_price_pence: form.override_price ? Math.round(Number(form.photo_price_pounds) * 100) : undefined,
       }),
-    onSuccess: () => {
+    onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ['admin-events'] })
       qc.invalidateQueries({ queryKey: ['events'] })
-      setForm(EMPTY_FORM)
-      setSlugEdited(false)
-      setShowForm(false)
+      if (createCover) newCoverMut.mutate({ eventId: created.id, name: form.name, file: createCover })
+      else newCoverMut.reset()
+      closeCreateForm()
     },
   })
 
@@ -179,6 +194,14 @@ export default function AdminEvents() {
       }
     },
   })
+
+  function closeCreateForm() {
+    setForm(EMPTY_FORM)
+    setSlugEdited(false)
+    setErrors({})
+    setCreateCover(null)
+    setShowForm(false)
+  }
 
   function openDeleteModal(event: Event) {
     setDeleteTarget(event)
@@ -250,6 +273,26 @@ export default function AdminEvents() {
     setCoverInputKey((value) => value + 1)
   }
 
+  // Opened from an event's own page with ?edit=<id>
+  const editParam = searchParams.get('edit')
+  useEffect(() => {
+    if (!editParam || !events) return
+    const event = events.find((item) => String(item.id) === editParam)
+    if (event) startEdit(event)
+    setSearchParams({}, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editParam, events])
+
+  useEffect(() => {
+    if (editingEventId !== null) {
+      document.getElementById(`event-${editingEventId}`)?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [editingEventId])
+
+  const visibleEvents = (events ?? []).filter((event) =>
+    event.id === editingEventId
+    || ((statusFilter === 'ALL' || event.status === statusFilter) && matchesSearch(event, search.trim())))
+
   function saveEdit(eventId: number) {
     if (!editForm) return
     if (!editForm.name || !editForm.date) {
@@ -273,11 +316,25 @@ export default function AdminEvents() {
     <div>
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-xl font-bold text-content">Events</h1>
-        <Button size="sm" onClick={() => setShowForm((v) => !v)}>
+        <Button size="sm" aria-expanded={showForm} disabled={newCoverMut.isPending} onClick={() => setShowForm((v) => !v)}>
           <Plus size={14} className="mr-1" />
           New event
         </Button>
       </div>
+
+      {newCoverMut.isPending && (
+        <p role="status" className="mb-6 text-sm text-content-muted">Uploading the cover for {newCoverMut.variables.name}…</p>
+      )}
+      {newCoverMut.isError && (
+        <div role="alert" className="mb-6 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-content">
+          <p className="font-medium">{newCoverMut.variables.name} is live, but its cover didn't upload.</p>
+          <p className="mt-1 text-content-muted">{(newCoverMut.error as Error).message}</p>
+          <div className="mt-3 flex gap-2">
+            <Button size="sm" onClick={() => newCoverMut.mutate(newCoverMut.variables)}>Retry cover</Button>
+            <Button size="sm" variant="ghost" onClick={() => newCoverMut.reset()}>Continue without it</Button>
+          </div>
+        </div>
+      )}
 
       {/* Create form */}
       {showForm && (
@@ -291,14 +348,15 @@ export default function AdminEvents() {
             {(
               [
                 { key: 'name', label: 'Event name', type: 'text', placeholder: 'Spring 10k 2025' },
-                { key: 'slug', label: 'Slug', type: 'text', placeholder: 'spring-10k-2025' },
+                { key: 'slug', label: 'Web address', type: 'text', placeholder: 'spring-10k-2025' },
                 { key: 'date', label: 'Date', type: 'date', placeholder: '' },
                 { key: 'location', label: 'Location (optional)', type: 'text', placeholder: 'London, UK' },
               ] as const
             ).map(({ key, label, type, placeholder }) => (
               <div key={key}>
-                <label className="block text-xs text-content-muted mb-1">{label}</label>
+                <label htmlFor={`new-event-${key}`} className="block text-xs text-content-muted mb-1">{label}</label>
                 <input
+                  id={`new-event-${key}`}
                   type={type}
                   value={form[key]}
                   onChange={(e) => handleField(key, e.target.value)}
@@ -310,6 +368,17 @@ export default function AdminEvents() {
                 )}
               </div>
             ))}
+          </div>
+
+          <div>
+            <label htmlFor="new-event-cover" className="block text-xs text-content-muted mb-1">Cover image (optional)</label>
+            <input
+              id="new-event-cover"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={(e) => setCreateCover(e.currentTarget.files?.[0] ?? null)}
+              className="block w-full min-w-0 text-xs text-content file:mr-3 file:rounded file:border-0 file:bg-surface-700 file:px-3 file:py-2 file:text-xs file:font-medium file:text-content hover:file:bg-surface-600"
+            />
           </div>
 
           <div className="space-y-3 pt-1">
@@ -383,15 +452,19 @@ export default function AdminEvents() {
             </p>
           )}
 
+          <p className="text-xs text-content-muted">
+            The event goes live as soon as you create it{form.is_password_protected ? ', behind its password' : ''}.
+          </p>
+
           <div className="flex gap-3 pt-2">
             <Button type="submit" size="sm" loading={createMut.isPending}>
-              Create
+              Create event
             </Button>
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => { setShowForm(false); setForm(EMPTY_FORM); setSlugEdited(false); setErrors({}) }}
+              onClick={() => { closeCreateForm(); createMut.reset() }}
             >
               Cancel
             </Button>
@@ -415,10 +488,41 @@ export default function AdminEvents() {
       )}
 
       {events && events.length > 0 && (
+        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <label className="relative block flex-1">
+            <span className="sr-only">Search events</span>
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-content-muted" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by name, place or date"
+              className="w-full rounded-md border border-surface-600 bg-surface-800 py-2 pl-9 pr-3 text-sm text-content placeholder:text-content-muted focus:outline-none focus:ring-1 focus:ring-sky-500"
+            />
+          </label>
+          <select
+            aria-label="Event status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+            className="rounded-md border border-surface-600 bg-surface-800 px-3 py-2 text-sm text-content focus:outline-none focus:ring-1 focus:ring-sky-500"
+          >
+            <option value="ALL">Live and archived</option>
+            <option value="ACTIVE">Live</option>
+            <option value="ARCHIVED">Archived</option>
+          </select>
+        </div>
+      )}
+
+      {events && events.length > 0 && visibleEvents.length === 0 && (
+        <p className="text-sm text-content-muted text-center py-12">No events match.</p>
+      )}
+
+      {visibleEvents.length > 0 && (
         <div className="space-y-3">
-          {events.map((event: Event) => (
+          {visibleEvents.map((event: Event) => (
             <div
               key={event.id}
+              id={`event-${event.id}`}
               className="bg-surface-900 border border-surface-700 rounded-xl p-4"
             >
               <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center">
@@ -447,8 +551,8 @@ export default function AdminEvents() {
                       onChange={(e) => setEditForm((prev) => (prev ? { ...prev, status: e.target.value as Event['status'] } : prev))}
                       className="bg-surface-800 border border-surface-600 rounded-md text-sm text-content px-3 py-2"
                     >
-                      <option value="ACTIVE">ACTIVE</option>
-                      <option value="ARCHIVED">ARCHIVED</option>
+                      <option value="ACTIVE">Live</option>
+                      <option value="ARCHIVED">Archived</option>
                     </select>
                     <label className="flex items-center gap-2 text-xs text-content cursor-pointer select-none px-1">
                       <input
@@ -573,7 +677,7 @@ export default function AdminEvents() {
                   </div>
                 ) : (
                   <>
-                    <p className="font-medium text-content truncate">{event.name}</p>
+                    <Link to={`/admin/events/${event.id}`} className="block truncate font-medium text-content hover:underline">{event.name}</Link>
                     <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-content-muted">
                       <span className="flex items-center gap-1 whitespace-nowrap">
                         <CalendarDays size={11} />
@@ -593,13 +697,16 @@ export default function AdminEvents() {
                         {event.photo_price_pence != null ? ' override' : ' inherited'}
                       </span>
                       {typeof event.photo_count === 'number' && (
-                        <span>{event.photo_count} photos</span>
+                        <span>{plural(event.photo_count, 'photo')}</span>
                       )}
                       {typeof event.order_count === 'number' && (
-                        <span>{event.order_count} orders</span>
+                        <span>{plural(event.order_count, 'order')}</span>
                       )}
                       <code className="text-content-muted">{event.slug}</code>
                     </div>
+                    {eventWarnings(event).length > 0 && (
+                      <p className="mt-1.5 text-xs text-amber-800 dark:text-amber-400">{eventWarnings(event).join(', ')}</p>
+                    )}
                   </>
                 )}
               </div>
@@ -612,7 +719,7 @@ export default function AdminEvents() {
                       : 'bg-surface-700 text-content-muted'
                   }`}
                 >
-                  {event.status}
+                  {event.status === 'ACTIVE' ? 'Live' : 'Archived'}
                 </span>
                 {editingEventId === event.id ? (
                   <>
@@ -645,12 +752,6 @@ export default function AdminEvents() {
                     Edit
                   </Button>
                 )}
-                <Link to={`/admin/events/${event.id}/ingest`}>
-                  <Button variant="secondary" size="sm">
-                    <UploadCloud size={14} className="mr-1" />
-                    Ingest
-                  </Button>
-                </Link>
                 <Button
                   variant="ghost"
                   size="sm"

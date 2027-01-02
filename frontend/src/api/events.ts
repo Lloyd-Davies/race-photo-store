@@ -17,6 +17,20 @@ export interface Event {
   cover_url?: string | null
   photo_count?: number
   order_count?: number
+  missing_original_count?: number
+  bib_photo_count?: number
+}
+
+export interface EventPhotoSummary {
+  photo_count: number
+  missing_preview_count: number
+  missing_original_count: number
+  bib_photo_count: number
+  untimed_photo_count: number
+  first_captured_at?: string | null
+  last_captured_at?: string | null
+  preview_bytes: number
+  original_bytes: number
 }
 
 export interface Photo {
@@ -160,6 +174,9 @@ export const uploadEventCover = (eventId: number, file: File) => {
 
 export const clearEventCover = (eventId: number) =>
   apiDelete<EventCreatedOut>(`/admin/events/${eventId}/cover`)
+
+export const fetchEventPhotoSummary = (eventId: number) =>
+  apiGet<EventPhotoSummary>(`/admin/events/${eventId}/photo-summary`)
 
 export const ingestPhotos = (eventId: number) =>
   apiPost<IngestResult>(`/admin/events/${eventId}/ingest`)

@@ -203,6 +203,20 @@ class EventCreatedOut(BaseModel):
 class AdminEventOut(EventOut):
     photo_count: int = 0
     order_count: int = 0
+    missing_original_count: int = 0
+    bib_photo_count: int = 0
+
+
+class EventPhotoSummaryOut(BaseModel):
+    photo_count: int
+    missing_preview_count: int
+    missing_original_count: int
+    bib_photo_count: int
+    untimed_photo_count: int
+    first_captured_at: Optional[datetime] = None
+    last_captured_at: Optional[datetime] = None
+    preview_bytes: int   # files held on this server, not remote copies
+    original_bytes: int
 
 
 class IngestResult(BaseModel):
